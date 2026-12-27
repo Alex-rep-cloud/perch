@@ -2,6 +2,11 @@
 
 Each version is one commit, so you can see exactly what changed.
 
+## 0.3.0 (27 December 2026)
+
+- Answers questions about how something looks: Perch sends Claude a picture of that one window, with its text. Password fields that Perch recognises are painted over, and apps that are off are never pictured.
+- Shows a camera on the icon when it takes a picture.
+
 ## 0.2.0 (27 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/f0624d240616b67ce383bc05b950bba011528ea5) · [Changes since 0.1.0](https://github.com/Alex-rep-cloud/perch/compare/39e28a8cd296e11f27f1a5fd25b67f124e7bbc1e...f0624d240616b67ce383bc05b950bba011528ea5)

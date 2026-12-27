@@ -1,8 +1,9 @@
 #!/bin/zsh
-# Functional parts run side by side; timing runs alone afterwards so nothing disturbs it.
+# Functional parts run side by side, six at a time: many check short waits, which an overloaded Mac would stretch. Timing runs alone afterwards so nothing disturbs it.
 cd "${0:A:h}"; B=./Perch.app/Contents/MacOS/perch; T=$(mktemp -d); rc=0
-parts=(early ui safety instant claude feather box switch bridge agent follow ui+ safety+ claude+ feather+); jobs_=()
+parts=(early ui safety instant claude feather box switch bridge agent follow sight ui+ safety+ claude+ feather+ sight+); jobs_=()
 for p in $parts; do
+  while (( ${#jobstates} >= 6 )); do sleep 0.1; done
   $B selftest $p > $T/$p 2>&1 &
   jobs_+=($!)
 done

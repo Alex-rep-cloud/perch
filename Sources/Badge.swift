@@ -13,6 +13,8 @@ final class Badge: NSObject {
     var still: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     let icon: NSPanel, bubble: NSPanel, line: NSPanel
+    private let plea = NSTextField(wrappingLabelWithString: ""), go = NSButton(title: "", target: nil, action: nil)
+    private var going: (() -> Void)?
     private let face = Face(), words = NSTextField(labelWithString: ""), said = NSTextField(wrappingLabelWithString: "")
     private var link: CADisplayLink?, since = 0.0, sway: CGFloat = 0, area = CGRect.zero, until = Double.infinity, lineUntil = 0.0, timer: Timer?
     private(set) var leaving = false
@@ -35,6 +37,11 @@ final class Badge: NSObject {
         tick(CACurrentMediaTime())
     }
     var signShows: Bool { voiceSign != nil }
+    /// A picture was just taken: a camera on the icon for a moment.
+    private var cameraUntil = 0.0
+    private static let camera = symbol("camera.fill")
+    func picture(of app: String) { cameraUntil = CACurrentMediaTime() + 2.5; tell("Took a picture of \(app)", for: 2.5); tick(CACurrentMediaTime()) }
+    var cameraShows: Bool { mood != .hidden && CACurrentMediaTime() < cameraUntil }
     var over = false { didSet { tick(CACurrentMediaTime()) } }
     private let halt = CALayer(), haltMark = CALayer()
     private let disc = CALayer(), ring = CAShapeLayer(), bird = CALayer(), dots = (0..<3).map { _ in CALayer() }, mark = CATextLayer(), markBack = CALayer()
@@ -144,6 +151,9 @@ final class Badge: NSObject {
             v.tap = { [weak self] _ in self?.clicked() }
         }
         back(bubble, 12, said, .systemFont(ofSize: 13)); back(line, 13, words, .systemFont(ofSize: 12, weight: .medium))
+        plea.font = .systemFont(ofSize: 12); plea.textColor = NSColor(white: 1, alpha: 0.75); go.bezelStyle = .push; go.controlSize = .small; go.font = .systemFont(ofSize: 11); go.target = self; go.action = #selector(goOn)
+        go.appearance = NSAppearance(named: .darkAqua); plea.isHidden = true; go.isHidden = true; bubble.contentView!.addSubview(plea); bubble.contentView!.addSubview(go)
+        (bubble.contentView as! Face).tap = { [weak self] p in guard let self else { return }; if !self.go.isHidden && self.go.frame.insetBy(dx: -4, dy: -4).contains(p) { self.goOn() } else { self.clicked() } }
         said.maximumNumberOfLines = 11; said.cell?.truncatesLastVisibleLine = true; words.lineBreakMode = .byTruncatingHead
         sharpen()
     }
@@ -209,18 +219,29 @@ final class Badge: NSObject {
         line.setContentSize(CGSize(width: w, height: 26)); arrange(); words.frame = CGRect(x: 12, y: 5, width: w - 20, height: 16)
         if !unseen && !heard.isEmpty { line.alphaValue = 1; line.orderFrontRegardless() }
     }
-    /// An answer. It goes when there was time to read it.
-    func say(_ s: String) {
+    @objc private func goOn() { let f = going; dismiss(); f?() }
+    /// Self-test: the button under the answer, and a click in its middle.
+    var offered: String? { go.isHidden ? nil : plea.stringValue + " [" + go.title + "]" }
+    func pressOffer() { (bubble.contentView as! Face).tap(CGPoint(x: go.frame.midX, y: go.frame.midY)) }
+    /// An answer. It goes when there was time to read it. `offer`: a sentence and a button below it.
+    func say(_ s: String, offer: (text: String, button: String, go: () -> Void)? = nil) {
         let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard mood != .hidden, !s.isEmpty, s != "…" else { return }
         words.stringValue = ""; line.orderOut(nil)
         text = s; said.stringValue = s; said.preferredMaxLayoutWidth = Self.bubbleWidth - 28
         let h = min(Self.bubbleHeight - 24, ceil(said.sizeThatFits(CGSize(width: Self.bubbleWidth - 28, height: 1000)).height))
-        bubble.setContentSize(CGSize(width: Self.bubbleWidth, height: h + 24)); arrange(); said.frame = CGRect(x: 14, y: 12, width: Self.bubbleWidth - 28, height: h)
-        until = CACurrentMediaTime() + Self.stay(s)
+        var low: CGFloat = 12
+        plea.isHidden = offer == nil; go.isHidden = offer == nil; going = offer?.go
+        if let offer {
+            plea.stringValue = offer.text; plea.preferredMaxLayoutWidth = Self.bubbleWidth - 28; go.title = offer.button; go.sizeToFit()
+            let t = ceil(plea.sizeThatFits(CGSize(width: Self.bubbleWidth - 28, height: 200)).height)
+            go.setFrameOrigin(CGPoint(x: 12, y: 10)); plea.frame = CGRect(x: 14, y: go.frame.maxY + 5, width: Self.bubbleWidth - 28, height: t); low = plea.frame.maxY + 8
+        }
+        bubble.setContentSize(CGSize(width: Self.bubbleWidth, height: h + 12 + low)); arrange(); said.frame = CGRect(x: 14, y: low, width: Self.bubbleWidth - 28, height: h)
+        until = CACurrentMediaTime() + Self.stay(s + (offer.map { $0.text + $0.button } ?? "")) + (offer == nil ? 0 : 4)
         if !unseen && !text.isEmpty { bubble.alphaValue = 1; bubble.orderFrontRegardless() }
     }
-    func dismiss() { text = ""; said.stringValue = ""; until = .infinity; bubble.orderOut(nil) }
+    func dismiss() { going = nil; plea.isHidden = true; go.isHidden = true; text = ""; said.stringValue = ""; until = .infinity; bubble.orderOut(nil) }
 
     private func fade() {
         text = ""; until = .infinity
@@ -259,8 +280,9 @@ final class Badge: NSObject {
         let sign: String? = mood == .asking ? "?" : mood == .done ? "✓" : mood == .failed ? "!" : nil
         if voiceSign != nil && now > signUntil { voiceSign = nil }
         let voice = mood == .asking ? nil : voiceSign, gray = CGColor(gray: 0.72, alpha: 1)
-        markBack.isHidden = sign == nil && voice == nil; markBack.backgroundColor = voice == false ? gray : Self.color(voice == true ? .done : mood); mark.string = voice == nil ? sign ?? "" : ""
-        mic.isHidden = voice == nil; mic.contents = voice.flatMap { Self.mics[$0] ?? nil }
+        let cam = voice == nil && mood != .asking && now < cameraUntil
+        markBack.isHidden = sign == nil && voice == nil && !cam; markBack.backgroundColor = voice == false ? gray : Self.color(voice == true ? .done : mood); mark.string = voice == nil && !cam ? sign ?? "" : ""
+        mic.isHidden = voice == nil && !cam; mic.contents = cam ? Self.camera : voice.flatMap { Self.mics[$0] ?? nil }
         bird.opacity = mood == .idle && voice == false ? 0.45 : 1
         if mood == .idle, let voice { ring.opacity = 1; ring.strokeColor = voice ? Self.color(.done) : gray }
         halt.isHidden = !stopShows

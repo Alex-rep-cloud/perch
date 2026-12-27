@@ -1,6 +1,6 @@
 # Perch
 
-Lets Claude read and use your Mac apps directly. It reads the accessibility tree instead of taking screenshots, runs several steps per call, and returns only what changed.
+Lets Claude read and use your Mac apps directly. It reads the accessibility tree, takes a picture only for a question about how something looks, runs several steps per call, and returns only what changed.
 
 **[Build it on your own Mac](BUILD.md)** · [Project page](https://alex-rep-cloud.github.io/perch/) · [Versions](CHANGELOG.md)
 
@@ -19,6 +19,12 @@ Perch is a personal project in active development. It is not made or endorsed by
   - in a browser: next / previous tab, new tab, go back, go forward, reload · onglet suivant / précédent, nouvel onglet, reviens en arrière, va en avant, recharge la page.
   - Anything longer or different goes to Claude. App limits, approvals and Stop apply as always. The phrases are in `Sources/Instant.swift`.
 - **Showing**: during a conversation Perch notes which controls you point at (rest the pointer briefly) and click, so "make this like that" works. It does not record keystrokes, and ignores apps that are off limits.
+- **Questions about the screen**: "What's this?", "Does this look right?", "What colour is…", "Lis ce graphique" and the like go to Claude with a picture of the window and its text, in one go. Perch decides that on this Mac, from your words (`Sources/Sight.swift`). For anything unclear Claude can still take one itself with `shot`.
+  - *Which window*: the one in front, or in a conversation the one you point at while you ask (rest the pointer there briefly; while holding ⌥Space, just move it there). Only that window: nothing in front of it, no pop-ups or sheets of its own, no desktop, no Perch.
+  - *When*: only for a request of yours. In a conversation every sentence counts as one, also "look at this" said to somebody else. Never while waiting for the name, in the background or from live mode's watching. "Click Save", "open…" and instant commands take none.
+  - *Shown*: a camera on the icon and "Took a picture of …" for a moment.
+  - *Never*: apps that are off, password managers, system prompts, the Claude app. Password fields are painted over, also when their text was made visible, if they are labelled as one. If Perch cannot be sure where they are (a window that keeps moving or is too large to check, a password being typed out of its sight), there is no picture and it says why. A password shown as ordinary text is not recognised.
+  - The picture is a JPEG with one pixel per point (at most 1920 wide or high), kept in memory and never written to disk. It goes to Anthropic as part of the conversation, and is forgotten with it.
 - **The feather**: its tip marks the control Perch is using, with a few words such as "Typing in Search". It appears once there is a control to mark, shows three dots while thinking, rests on the button while a question waits, and lies down when done. It names the action and the control, never what is typed. Clicks go through it, and Perch never waits for it. With Reduce Motion on, it jumps instead of gliding. Turn it off: Perch menu > Show the feather.
 - **Voice on or off**: ⌥⇧Space, from any app (⌃⌥V if macOS refuses that one), or the Perch menu, which shows the current state. Off closes the microphone at once and ends a conversation; a running task goes on. On goes back to the last language, and listens for the name if that is on. The icon shows which it is for a moment.
 - **One request**: hold ⌥Space, talk, let go.
@@ -33,7 +39,7 @@ Perch is a personal project in active development. It is not made or endorsed by
 ## Permissions
 - Accessibility: required.
 - Microphone: for voice only. While listening for the name, it stays open.
-- Screen Recording: optional, only for `shot`.
+- Screen Recording: for pictures. Without it Perch answers from the text and shows a button to the right page: System Settings > Privacy & Security > Screen & System Audio Recording. Reopen Perch after turning it on. macOS may warn now and then that Perch can record the screen; that is its own reminder.
 
 ## Limits (enforced in `Sources/Policy.swift`)
 These are the defaults; `policy.json` overrides them per app. Safari web apps count as browsers and need their own entry.
@@ -73,7 +79,7 @@ In a browser with full access, Perch reads, scrolls, follows links, uses the nav
 
 ## Files
 - `~/Library/Application Support/Perch/config.json` (optional, for the panel; restart Perch after a change): `{"model": "claude-opus-5-6", "effort": "low", "panel": "subscription", "voice": "en-GB", "lastVoice": "en-GB", "wake": "on", "feather": "on", "live": "off"}`. With `"panel": "api"` it uses an API key instead, billed separately. It never switches by itself.
-- `./build.sh` builds and signs. `./test.sh` runs the self-tests against Perch's own window; no permissions needed. `open -n --stdout out.txt Perch.app --args selftest web` (or `site`, for the claude.ai rules) checks dialogs, keys and scrolling on a small page of its own, shown for a few seconds. `perch selftest voice en-GB clip.aiff "expected words"` checks speech recognition on a recording. `perch selftest early` checks live mode without a window, `selftest follow` with one; a part with `+`, such as `selftest claude+`, runs the usual checks through live mode, and `selftest timing off` or `on` measures six requests to real Claude. `perch selftest live` tries real Claude on the test window and uses a little of your plan's limit.
+- `./build.sh` builds and signs. `./test.sh` runs the self-tests against Perch's own window; no permissions needed. `open -n --stdout out.txt Perch.app --args selftest web` (or `site`, for the claude.ai rules) checks dialogs, keys and scrolling on a small page of its own, shown for a few seconds. `perch selftest voice en-GB clip.aiff "expected words"` checks speech recognition on a recording. `perch selftest early` checks live mode without a window, `selftest follow` with one; a part with `+`, such as `selftest claude+`, runs the usual checks through live mode, and `selftest timing off` or `on` measures six requests to real Claude. `selftest sight` checks questions about the screen; started with `open` like `web`, `selftest picture` takes real pictures of a small page of its own, and `selftest seeing off` or `on` asks real Claude about that page, six requests. `perch selftest live` tries real Claude on the test window and uses a little of your plan's limit.
 - Everyone uses their own access to Claude: an API key, or Claude Code with their own sign-in. See [BUILD.md](BUILD.md#4-connect-claude).
 
 ## License

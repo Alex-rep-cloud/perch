@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import ScreenCaptureKit
 
 /// `unresolved`: the app has no such command, and nothing was done.
 struct Fail: Error { let msg: String, unresolved: Bool, refused: Bool; init(_ m: String, unresolved: Bool = false, refused: Bool = false) { msg = m; self.unresolved = unresolved; self.refused = refused } }
@@ -203,12 +202,15 @@ final class Engine {
             body = s.nodes.filter { n in words.allSatisfy { n.line.lowercased().contains($0) } }.map(\.line).joined(separator: "\n")
             if body.isEmpty { body = "nothing matches \"\(f)\"" }
         }
+        return Output(text: page(t, w, s, body, tier(t)), seen: (a["find"] as? String)?.isEmpty ?? true ? Seen(pid: t.pid, name: t.name, bundle: t.bundle, window: w, snap: s) : nil)
+    }
+    private func page(_ t: Target, _ w: AXUIElement, _ s: Snapshot, _ body: String, _ may: Tier) -> String {
         let others = AX.elements(t.app, kAXWindowsAttribute).filter { !CFEqual($0, w) }.compactMap { AX.string($0, kAXTitleAttribute) }.filter { !$0.isEmpty }
-        var head = "\(t.name) — window \"\(s.title)\" [\(tier(t).rawValue)] \(Int(s.ms.rounded()))ms"
+        var head = "\(t.name) — window \"\(s.title)\" [\(may.rawValue)] \(Int(s.ms.rounded()))ms"
         if !others.isEmpty { head += "\nother windows: " + others.prefix(8).map { "\"\($0)\"" }.joined(separator: ", ") }
         if s.truncated { head += "\nCUT SHORT: this window is very large. Use find, or shot." }
         if s.nodes.count < 4 { head += "\nThis app exposes little here; use shot." }
-        return Output(text: head + "\n" + body, seen: (a["find"] as? String)?.isEmpty ?? true ? Seen(pid: t.pid, name: t.name, bundle: t.bundle, window: w, snap: s) : nil)
+        return head + "\n" + body
     }
 
     private func apps() -> Output {
@@ -947,33 +949,68 @@ final class Engine {
 
     // MARK: shot
 
+    /// Self-test: stand-ins for the permission, for the picture itself and for a password being typed.
+    var canSee: () -> Bool = { CGPreflightScreenCaptureAccess() }, snap: (CGWindowID, @escaping (CGSize) -> CGFloat) throws -> Sight.Raw = Sight.snap, passwordTyped: (pid_t) -> Bool = Sight.passwordTyped
+    /// Told when a picture was taken for Perch's own panel.
+    var pictured: (String) -> Void = { _ in }
+    static let noPermission = "Perch does not have Screen Recording permission"
+
+    /// One window, with its password fields painted over. They are looked up before and after: when that is not certain, there is no picture.
+    private func photo(_ t: Target, _ w: AXUIElement, _ scale: @escaping (CGSize) -> CGFloat) throws -> (image: CGImage, frame: CGRect, covered: Int) {
+        guard canSee() else { throw Fail(Self.noPermission + ". look works without it. If a picture is needed, ask the user to turn it on in System Settings > Privacy & Security.") }
+        guard let id = Sight.number(w) else { throw Fail("the window could not be told apart from others") }
+        for _ in 0..<3 {
+            let before = try Sight.secrets(w), typed = passwordTyped(t.pid), raw = try snap(id, scale), after = try Sight.secrets(w)
+            if stopped || Self.locked { throw Fail("stopped by the user") }
+            guard before == after, let f = AX.frame(w), Sight.near(f, raw.frame) else { usleep(120_000); continue }
+            if after.isEmpty && (typed || passwordTyped(t.pid)) { throw Fail("a password is being typed there, and Perch cannot tell where") }
+            guard let i = Sight.cover(raw.image, raw.frame, after) else { throw Fail("the picture could not be made") }
+            return (i, raw.frame, after.count)
+        }
+        throw Fail("the window kept moving")
+    }
+
     private func capture(_ a: [String: Any]) throws -> Output {
         let t = try target(a["app"] as? String)
+        if tier(t) == .off { throw Fail("\(t.name) is off limits to Perch.") }
         if tier(t) == .prompt { throw Fail("Perch takes no pictures of \(t.name). Use look.") }
-        if onlyPid != nil { throw Fail("no screenshots in self-test") }
-        guard CGPreflightScreenCaptureAccess() else { throw Fail("Perch does not have Screen Recording permission. look works without it. If a picture is needed, ask the user to turn it on in System Settings > Privacy & Security.") }
         activity("Screenshot of \(t.name)")
-        let frame = AX.frame(try window(t)) ?? .zero
-        let done = DispatchSemaphore(value: 0)
-        var image: CGImage?, origin = CGPoint.zero, scale: CGFloat = 1, err = "no window to capture"
-        Task.detached {
-            defer { done.signal() }
-            do {
-                let c = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                let mine = c.windows.filter { $0.owningApplication?.processID == t.pid && $0.windowLayer == 0 }
-                func off(_ w: SCWindow) -> CGFloat { abs(w.frame.minX - frame.minX) + abs(w.frame.minY - frame.minY) + abs(w.frame.width - frame.width) + abs(w.frame.height - frame.height) }
-                guard let w = mine.min(by: { off($0) < off($1) }) else { return }
-                let cfg = SCStreamConfiguration()
-                scale = min(1, 1280 / max(w.frame.width, w.frame.height))
-                cfg.width = Int(w.frame.width * scale); cfg.height = Int(w.frame.height * scale)
-                cfg.showsCursor = false; cfg.ignoreShadowsSingleWindow = true
-                origin = w.frame.origin
-                image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: cfg)
-            } catch let e { err = e.localizedDescription }
-        }
-        if done.wait(timeout: .now() + 5) == .timedOut { throw Fail("screenshot timed out") }
-        guard let image, let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.65]) else { throw Fail(err) }
-        shot = (t.pid, origin, scale)
-        return Output(text: "\(t.name) window, \(image.width)x\(image.height). click_at uses these pixels.", jpeg: jpeg)
+        let (image, frame, covered) = try photo(t, try window(t)) { min(1, 1280 / max($0.width, $0.height)) }
+        guard let jpeg = Sight.jpeg(image, 0.65) else { throw Fail("the picture could not be made") }
+        shot = (t.pid, frame.origin, CGFloat(image.width) / frame.width)
+        if fromPanel { pictured(t.name) }
+        return Output(text: "\(t.name) window, \(image.width)x\(image.height). click_at uses these pixels." + (covered > 0 ? " Password fields are covered." : ""), jpeg: jpeg)
+    }
+
+    /// For a question the person just asked: the window they point at, else the one in front, as text and as a picture.
+    /// Beside the queue, so that it does not wait for a task that is running.
+    func see(_ front: pid_t?, at p: CGPoint? = nil) -> Sight {
+        let t0 = nowMs(); var s = Sight()
+        func none(_ why: String, _ told: String? = nil) -> Sight { s.note = "none: \(why)"; s.told = told ?? "No picture: \(why)"; s.ms = nowMs() - t0; return s }
+        if stopped || Self.locked { return none("Perch is stopped") }
+        want(1); defer { want(-1); activity(nil) }
+        let hit = p.flatMap(Sight.window(at:)).flatMap { h in onlyPid == nil || onlyPid == h.pid ? h : nil }
+        guard let pid = onlyPid ?? hit?.pid ?? front else { return none("no window is in front") }
+        let app = NSRunningApplication(processIdentifier: pid), name = onlyPid != nil ? "SelfTest" : app?.localizedName ?? "That window", bundle = onlyPid != nil ? "local.perch.selftest" : app?.bundleIdentifier ?? ""
+        s.app = name
+        let may = onlyPid != nil ? onlyTier : bundle.isEmpty ? .off : Policy.tier(bundle)
+        if may == .off { return none("\(name) is off limits to Perch") }
+        let t = cached(pid, name, bundle, app?.bundleURL)
+        do {
+            guard let w = try hit.map({ h in AX.elements(t.app, kAXWindowsAttribute).first { Sight.number($0) == h.id } }) ?? window(t) else { return none("that window of \(name) could not be read") }
+            let r = t.reader.read(w)
+            s.text = page(t, w, r, r.text, may); s.seen = Seen(pid: t.pid, name: name, bundle: bundle, window: w, snap: r)
+            q.async { [self] in if (t.last?.at ?? 0) < r.at { t.last = r }; shot = nil }        // no click_at by a picture it was not made for
+            if may == .prompt { return none("Perch takes no pictures of \(name)") }
+            activity("Picture of \(name)")
+            let (image, _, covered) = try photo(t, w, Sight.scale)
+            guard let j = Sight.jpeg(image, 0.8) else { return none("the picture could not be made") }
+            s.jpeg = j; s.size = CGSize(width: image.width, height: image.height); s.ms = nowMs() - t0
+            s.note = "The \(name) window \"\(Reader.clean(r.title, 200))\" as it looks now, taken by Perch because of this message." + (covered > 0 ? " Password fields are covered in gray." : "")
+            return s
+        } catch let f as Fail {
+            if f.msg.hasPrefix(Self.noPermission) { s.permit = true; return none("Screen Recording is off for Perch. The user is told, with a button to turn it on, so only answer from the text and say what it does not show", "Perch can’t take pictures yet: Screen Recording is off.") }
+            return none(f.msg)
+        } catch { return none(error.localizedDescription) }
     }
 }

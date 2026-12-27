@@ -28,6 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var busy: Bool { task != nil || quick }
     private lazy var live = Live(engine: engine)
     private var screenSeen: Seen?          // the reading `screen` was made from
+    // Pictures: where the pointer was when the key went down, and the button shown while the permission is missing.
+    private var pressSpot: CGPoint?, plea: String?
+    private let permit = NSButton(title: "Can’t take pictures yet. Turn on Screen Recording…", target: nil, action: nil)
 
     func applicationDidFinishLaunching(_: Notification) {
         if Twin.leave() { return }          // before any shortcut or connection
@@ -42,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         }
         badge.clicked = { [weak self] in self?.openBox(keep: true) }
         badge.halted = { [weak self] in self?.halt() }
+        engine.pictured = { [weak self] app in DispatchQueue.main.async { self?.badge.picture(of: app) } }
         showFeather()
         engine.activity = { [weak self] s in DispatchQueue.main.async { self?.status.button?.title = s.map { " " + $0 } ?? "" } }
         server = Server(engine: engine, path: Server.defaultPath) { [weak self] who in
@@ -174,7 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func showVoice(_ on: Bool) { note(on ? "Voice on" : "Voice off"); quietUntil = nowMs() + 1500; badge.voice(on) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func openAX() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!) }
-    @objc private func askScreen() { CGRequestScreenCaptureAccess() }
+    /// Pressed by the person: macOS then lists Perch, and asks the first time.
+    @objc private func askScreen() { if Self.testing { settingsOpened += 1; return }; CGRequestScreenCaptureAccess(); NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }
+    private(set) var settingsOpened = 0
     @objc private func openPolicy() {
         if !FileManager.default.fileExists(atPath: Policy.file.path) { try? Data("{\n  \"apps\": {\n    \"com.example.app\": \"view\"\n  }\n}\n".utf8).write(to: Policy.file) }
         NSWorkspace.shared.activateFileViewerSelecting([Policy.file])
@@ -297,6 +303,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                     back.setFill(); NSRect(x: 0, y: 0, width: 260, height: 150).fill()
                     icon(g, NSPoint(x: 180, y: 80), .idle) { $0.voice(true) }; icon(g, NSPoint(x: 180, y: 10), .idle) { $0.voice(false) }
                 }
+                picture(NSSize(width: 400, height: 260), "picture-\(tone).png") { g in
+                    back.setFill(); NSRect(x: 0, y: 0, width: 400, height: 260).fill()
+                    icon(g, NSPoint(x: 330, y: 190), .thinking) { $0.picture(of: "Safari") }
+                    icon(g, NSPoint(x: 330, y: 50), .done) { $0.say("The page is a harvest report for the garden club. I can’t tell the colours of the chart from its text.", offer: ("Perch can’t take pictures yet: Screen Recording is off.", "Open System Settings…", {})) }
+                }
                 let moods: [(String, Badge.Mood)] = [("listening", .listening), ("thinking", .thinking), ("working", .working), ("needs you", .asking), ("done", .done), ("failed", .failed)]
                 picture(NSSize(width: 560, height: 390), "icon-\(tone).png") { g in
                     back.setFill(); NSRect(x: 0, y: 0, width: 560, height: 390).fill()
@@ -355,6 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     var pretend: String? { get { Self.front } set { Self.front = newValue } }       // the app in front, whatever the person is doing meanwhile
     private static var front: String?
     func stopNow() { halt() }
+    var permitShown: Bool { !permit.isHidden }
     var note: String { context.stringValue }
     var idle: Bool { !busy }
 
@@ -437,7 +449,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         output.isEditable = false; output.drawsBackground = false; output.font = .systemFont(ofSize: 13); output.textContainerInset = NSSize(width: 0, height: 4)
         output.isVerticallyResizable = true; output.autoresizingMask = [.width]; output.textContainer?.widthTracksTextView = true; output.textContainer?.lineFragmentPadding = 0
         scroll.documentView = output; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.isHidden = true
-        let stack = NSStackView(views: [field, scroll, context])
+        permit.target = self; permit.action = #selector(askScreen); permit.bezelStyle = .push; permit.controlSize = .small; permit.font = .systemFont(ofSize: 11); permit.isHidden = true
+        let stack = NSStackView(views: [field, scroll, permit, context])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 6; stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 11, right: 14)
         bg.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -451,7 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func resize() {
         output.layoutManager?.ensureLayout(for: output.textContainer!)
         let text = scroll.isHidden ? 0 : min(Self.answerHeight, max(18, (output.layoutManager?.usedRect(for: output.textContainer!).height ?? 0) + 10)) + 6
-        let new = 44 + text + (context.isHidden ? 0 : 20), f = panel.frame, v = (panel.screen ?? NSScreen.main)?.visibleFrame ?? f
+        let new = 44 + text + (context.isHidden ? 0 : 20) + (permit.isHidden ? 0 : 26), f = panel.frame, v = (panel.screen ?? NSScreen.main)?.visibleFrame ?? f
         // Grows downwards, and up only when it reaches the bottom.
         panel.setFrame(NSRect(x: f.minX, y: Self.testing ? f.maxY - new : max(v.minY + 8, f.maxY - new), width: Self.boxWidth, height: new), display: true)
         output.scrollToEndOfDocument(nil)
@@ -594,9 +607,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let front = NSWorkspace.shared.frontmostApplication, id = pretend ?? front?.bundleIdentifier ?? ""
             let last = lastScroll.flatMap { nowMs() - $0.at < 15_000 && $0.app == id ? $0.command : nil }
             if let c = Instant.match(text, browser: Policy.isBrowser(id), last: last) { instant(c, text, id); return }
+            if Sight.asks(text) { look(front, text); return }
             if stale { reread(front, then: text); return }
-        }
+        } else if Sight.asks(text) { look(NSWorkspace.shared.frontmostApplication, text); return }
         tell(text)
+    }
+
+    /// A question about what is on screen: the window goes with it, read and pictured now, so that Claude need not ask for it.
+    private func look(_ front: NSRunningApplication?, _ text: String) {
+        // Pointing: during the sentence or just before it; while the key is held, by moving the pointer at all.
+        let now = CGEvent(source: nil)?.location ?? .zero, at = talking ? pointer.place(since: sentenceAt - 2000) : pressSpot.flatMap { hypot(now.x - $0.x, now.y - $0.y) > 5 ? now : nil }
+        pressSpot = nil; quick = true; note("You: \(text)"); mood()
+        let stopped = stops, pid = front?.processIdentifier
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            let s = self.engine.see(pid, at: at)
+            DispatchQueue.main.async {
+                self.quick = false; defer { self.mood() }
+                if self.stops == stopped {
+                    self.stale = false; self.screenApp = s.app ?? front?.localizedName; self.screen = s.text; self.screenSeen = s.seen
+                    self.tell(text, s)
+                    if s.jpeg != nil { self.badge.picture(of: s.app ?? "the window") } else if !s.permit, let t = s.told { self.badge.tell(t) }
+                }
+                self.drain()
+            }
+        }
     }
 
     /// Runs off the main thread, because approvals and keyboard lookups need it free.
@@ -637,14 +672,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         }
     }
 
-    private func tell(_ text: String) {
+    private func tell(_ text: String, _ sight: Sight? = nil) {
         if task == nil { setLive() }
         let shown = talking ? pointer.collect(sentence: sentenceAt) : (nil, false)
         // The screen again only when it is a different window or the person changed something in it.
         let head = (screen ?? "").split(separator: "\n").first.map { $0.split(separator: "[").first.map(String.init) ?? "" } ?? ""
-        let fresh = !talking || head != sentScreen || shown.1
+        let fresh = sight != nil || !talking || head != sentScreen || shown.1
         var m = Ask(text: text, screen: fresh ? screen : nil, app: screenApp, shown: shown.0)
         if live.on { (m.screen, m.app) = live.follow.message(screen, screen == nil ? nil : screenSeen, app: screenApp) }       // only what Claude has not seen
+        m.sight = sight?.note; m.picture = sight?.jpeg
+        if sight != nil || task == nil { plea = sight?.permit == true ? sight?.told : nil; permit.isHidden = plea == nil; if task != nil { resize() } }
         if screen != nil { sentScreen = head }
         screen = nil
         note("You: \(text)")
@@ -677,7 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if !panel.isVisible {
             // The bubble has what was said after the last step; the box has it all.
             let last = (output.string as NSString).substring(from: min(answerFrom, (output.string as NSString).length)).trimmingCharacters(in: .whitespacesAndNewlines), all = last.isEmpty ? output.string.trimmingCharacters(in: .whitespacesAndNewlines) : last
-            if halted { badge.tell("Stopped", for: 1.6) } else if let problem { badge.say(problem) } else if all.isEmpty { badge.tell("Done", for: 1.6) } else { badge.say(all) }
+            if halted { badge.tell("Stopped", for: 1.6) } else if let problem { badge.say(problem) } else if all.isEmpty && plea == nil { badge.tell("Done", for: 1.6) } else { badge.say(all.isEmpty ? "Done" : all, offer: plea.map { ($0, "Open System Settings…", { [weak self] in self?.askScreen() }) }) }
         }
         if problem != nil && !talking { badge.leave(halted ? .idle : .failed) }
         setLive(); if live.on && status != nil { buildMenu() }
@@ -695,7 +732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if cfg.voice == "off" { if panel.isVisible && panel.isKeyWindow { closeBox() } else { openBox() }; return }
         // Something half written stays in sight; otherwise only the icon shows.
         if field.stringValue.isEmpty { panel.orderOut(nil) }
-        agent.warm(); Instant.warm()
+        agent.warm(); Instant.warm(); pressSpot = CGEvent(source: nil)?.location
         listen(cfg.voice)
         if !busy { readScreen(NSWorkspace.shared.frontmostApplication) }
     }
@@ -766,7 +803,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func submit() {
         let q = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
-        field.stringValue = ""; utter(q)
+        field.stringValue = ""; pressSpot = nil; utter(q)
     }
 
     // MARK: hotkeys (Carbon: needs no permission, sees no other keys)

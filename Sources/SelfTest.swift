@@ -55,6 +55,7 @@ enum SelfTest {
     static func run(_ part: String) -> Never {
         if part == "page" { page() }
         if part == "claudepage" { claudePage(CommandLine.arguments[3]) }
+        if part == "sightpage" { sightPage() }
         if part == "early" { early() }
         let live = part.hasSuffix("+"), part = live ? String(part.dropLast()) : part; streamed = live       // "ui+": the same checks, each act call streamed in live mode
         if Engine.locked && part != "voice" && part != "wake" && part != "switch" {
@@ -62,7 +63,7 @@ enum SelfTest {
             print("NOT RUN  \(part): the screen is locked. Perch refuses while locked: \(!ok && o.text.contains("locked") ? "ok" : "FAIL")"); exit(4)
         }
         AX.onMain = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : part == "timing" ? 150 : ["web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing"].contains(part) ? 160 : ["picture", "web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let fx = Fixture()
@@ -95,6 +96,9 @@ enum SelfTest {
         if part == "switch" { voiceSwitch() }
         if part == "box" { box(fx) }
         if part == "web" { web() }
+        if part == "sight" { sight(fx) }
+        if part == "picture" { picture() }
+        if part == "seeing" { seeing() }
         if part == "ui" {
         let look = e.run("look", [:]).0.text
         check("look lists controls", look.contains("button \"Greet\"") && look.contains("\"Full name\""), look)
