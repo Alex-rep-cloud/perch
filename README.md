@@ -2,6 +2,10 @@
 
 Lets Claude read and use your Mac apps directly. It reads the accessibility tree instead of taking screenshots, runs several steps per call, and returns only what changed.
 
+**[Build it on your own Mac](BUILD.md)** · [Project page](https://alex-rep-cloud.github.io/perch/)
+
+Perch is a personal project in active development. It is not made or endorsed by Apple or Anthropic.
+
 - **Claude Code**: register `Perch.app/Contents/MacOS/perch mcp` as an MCP server in your own `.mcp.json`. It offers four tools: `look`, `act`, `shot`, `apps`.
 - **Panel**: ⌥Space opens it over any app: a small box near the right edge, or, with voice on, only the icon. It runs the official Claude Code tool (`~/.local/bin/claude`) signed in with your Claude plan, so it counts toward your plan's usage limits. It gets only Perch's four tools: no shell, no files. It starts when you open the panel and quits after 10 idle minutes, which also ends the conversation.
 - **The icon**: from the moment you talk or send a request, the box is gone and a round feather icon stays at the right edge. Its ring follows your voice while it listens; dots mean it thinks, a turning ring that it works, an orange "?" that it needs you. One short line beside it shows what it hears or does. The answer comes in a bubble that goes away once there was time to read it, and stays while the pointer is on it.
@@ -70,4 +74,4 @@ In a browser with full access, Perch reads, scrolls, follows links, uses the nav
 ## Files
 - `~/Library/Application Support/Perch/config.json` (optional, for the panel; restart Perch after a change): `{"model": "claude-opus-5-6", "effort": "low", "panel": "subscription", "voice": "en-GB", "lastVoice": "en-GB", "wake": "on", "feather": "on", "live": "off"}`. With `"panel": "api"` it uses an API key instead, billed separately. It never switches by itself.
 - `./build.sh` builds and signs. `./test.sh` runs the self-tests against Perch's own window; no permissions needed. `open -n --stdout out.txt Perch.app --args selftest web` (or `site`, for the claude.ai rules) checks dialogs, keys and scrolling on a small page of its own, shown for a few seconds. `perch selftest voice en-GB clip.aiff "expected words"` checks speech recognition on a recording. `perch selftest early` checks live mode without a window, `selftest follow` with one; a part with `+`, such as `selftest claude+`, runs the usual checks through live mode, and `selftest timing off` or `on` measures six requests to real Claude. `perch selftest live` tries real Claude on the test window and uses a little of your plan's limit.
-- Perch is for personal use. Anthropic does not allow giving others an app that signs in with their Claude plan; that would need API keys.
+- Everyone uses their own access to Claude: an API key, or Claude Code with their own sign-in. See [BUILD.md](BUILD.md#4-connect-claude).
