@@ -1,0 +1,18 @@
+# Versions
+
+Each version is one commit, so you can see exactly what changed.
+
+## 0.2.0 (27 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/f0624d240616b67ce383bc05b950bba011528ea5) · [Changes since 0.1.0](https://github.com/Alex-rep-cloud/perch/compare/39e28a8cd296e11f27f1a5fd25b67f124e7bbc1e...f0624d240616b67ce383bc05b950bba011528ea5)
+
+- Writes messages in the Claude app and on claude.ai, and shows the full text before sending. Permission requests there stay yours to answer.
+- Live mode, a prototype that is off by default: starts acting while Claude is still writing.
+- Only one copy of Perch can run at a time.
+
+## 0.1.0 (27 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/39e28a8cd296e11f27f1a5fd25b67f124e7bbc1e)
+
+- Reads and acts in Mac apps, by voice or text.
+- Instant commands, the feather, approvals, app limits, and a shortcut that turns voice on and off.

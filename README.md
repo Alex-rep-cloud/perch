@@ -2,7 +2,7 @@
 
 Lets Claude read and use your Mac apps directly. It reads the accessibility tree instead of taking screenshots, runs several steps per call, and returns only what changed.
 
-**[Build it on your own Mac](BUILD.md)** · [Project page](https://alex-rep-cloud.github.io/perch/)
+**[Build it on your own Mac](BUILD.md)** · [Project page](https://alex-rep-cloud.github.io/perch/) · [Versions](CHANGELOG.md)
 
 Perch is a personal project in active development. It is not made or endorsed by Apple or Anthropic.
 
