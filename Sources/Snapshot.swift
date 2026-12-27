@@ -16,7 +16,8 @@ struct Snapshot {
     var title = ""
     var visited = 0
     var truncated = false
-    var ms = 0.0
+    var ms = 0.0, at = 0.0
+    var unless: (() -> Bool)?, givenUp = false        // live mode: a reading that gives way
     var text: String {
         nodes.map { String(repeating: " ", count: min($0.depth, 12)) + $0.line }.joined(separator: "\n")
     }
@@ -70,13 +71,13 @@ final class Reader {
         ids = ids.filter { keep.contains($0.value) }
     }
 
-    func read(_ window: AXUIElement) -> Snapshot {
+    func read(_ window: AXUIElement, unless: (() -> Bool)? = nil) -> Snapshot {
         let t0 = nowMs()
-        var s = Snapshot()
+        var s = Snapshot(); s.at = t0; s.unless = unless
         s.title = AX.string(window, kAXTitleAttribute) ?? ""
         walk(window, depth: 0, clip: AX.frame(window) ?? .infinite, parentLabel: "", inScroll: false, deadline: t0 + Self.maxMs, &s)
         s.ms = nowMs() - t0
-        prune(keeping: s)
+        if unless == nil { prune(keeping: s) }; s.unless = nil
         return s
     }
 
@@ -85,6 +86,7 @@ final class Reader {
             s.truncated = true; return
         }
         s.visited += 1
+        if s.givenUp || s.unless?() == true { s.givenUp = true; return }
         guard let v = AX.batch(e, inScroll ? Self.attrsNoKids : Self.attrs), v.count >= 12, let role = v[0] as? String, !Self.skip.contains(role) else { return }
 
         var clip = clip

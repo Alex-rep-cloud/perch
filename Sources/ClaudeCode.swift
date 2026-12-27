@@ -22,6 +22,10 @@ final class ClaudeCode: Assistant {
     private var proc: Process?, input: Int32 = -1, stdinPipe: Pipe?
     private var handler: ((Agent.Event) -> Void)?, finished: (() -> Void)?
     private var lastUse = nowMs()
+    /// Live mode; does nothing while that is off.
+    var live: Live?
+    var running: Bool { lock.lock(); defer { lock.unlock() }; return proc?.isRunning == true }
+    private func current(_ p: Process) -> Bool { lock.lock(); defer { lock.unlock() }; return proc === p }
     private var waiting = 0, stopping = false      // messages sent that Claude has not taken up yet
 
     init(config: Config = .load(), socket: String = Server.defaultPath) { self.config = config; self.socket = socket }
@@ -44,7 +48,7 @@ final class ClaudeCode: Assistant {
         p.executableURL = URL(fileURLWithPath: bin); p.currentDirectoryURL = dir
         let mcp = json(["mcpServers": ["perch": ["command": Bundle.main.executablePath!, "args": ["mcp", "--socket", socket]]]])
         p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
-                       "--model", config.model, "--effort", config.effort, "--system-prompt", Tools.guide + Agent.panelNote,
+                       "--model", config.model, "--effort", config.effort, "--system-prompt", Tools.guide + Agent.panelNote + (live?.note ?? ""),
                        "--tools", "", "--strict-mcp-config", "--mcp-config", String(decoding: mcp, as: UTF8.self),
                        "--allowedTools", "mcp__perch__look,mcp__perch__act,mcp__perch__shot,mcp__perch__apps",
                        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]
@@ -57,7 +61,11 @@ final class ClaudeCode: Assistant {
         proc = p; stdinPipe = i; input = i.fileHandleForWriting.fileDescriptor
         Thread.detachNewThread { [weak self] in
             let r = LineReader(o.fileHandleForReading.fileDescriptor)
-            while let l = r.next() { if let m = parseObj(l) { self?.receive(m) } }
+            while let l = r.next() {
+                let m = parseObj(l)
+                if let self, let live = self.live, self.current(p) { if let m { live.heard(m) } else { live.lost() } }
+                if let m { self?.receive(m) }
+            }
             withExtendedLifetime(o) {}
             self?.exited(p)
         }
@@ -77,12 +85,13 @@ final class ClaudeCode: Assistant {
 
     private func finish(_ e: Agent.Event) {
         lock.lock(); let h = handler, f = finished; handler = nil; finished = nil; lastUse = nowMs(); lock.unlock()
+        if h != nil { live?.over() }
         h?(e); f?()
     }
 
     private func exited(_ p: Process) {
         lock.lock(); let current = proc === p; if current { proc = nil; stdinPipe = nil; input = -1 }; lock.unlock()
-        if current { finish(.failed("Claude Code stopped. Ask again to restart it.")) }
+        if current { live?.ended(); finish(.failed("Claude Code stopped. Ask again to restart it.")) }
     }
 
     private func receive(_ m: [String: Any]) {
@@ -110,15 +119,17 @@ final class ClaudeCode: Assistant {
 
     func say(_ ask: Ask) {
         lock.lock(); let fd = input; if fd >= 0 { waiting += 1; lastUse = nowMs() }; lock.unlock()
-        if fd >= 0 { _ = Sock.send(fd, Self.message(ask)) }
+        if fd >= 0 { _ = Sock.send(fd, Self.message(live?.adding(ask, new: false) ?? ask)) }
     }
     func interrupt() {
+        live?.halt()
         lock.lock(); let fd = input, busy = handler != nil; if busy { stopping = true }; lock.unlock()
         if busy && fd >= 0 { _ = Sock.send(fd, ["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]]) }
     }
     private static func message(_ a: Ask) -> [String: Any] { ["type": "user", "message": ["role": "user", "content": Agent.userContent(a)]] }
 
     func send(_ ask: Ask, emit: @escaping (Agent.Event) -> Void) async {
+        let ask = live?.adding(ask, new: true) ?? ask
         await withTaskCancellationHandler {
             await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
                 lock.lock()
@@ -135,6 +146,7 @@ final class ClaudeCode: Assistant {
     /// Ends the process, and with it whatever it was doing and the conversation.
     func reset() {
         lock.lock(); let p = proc; proc = nil; stdinPipe = nil; input = -1; lock.unlock()
+        live?.ended()
         p?.terminate()
         finish(.failed("Stopped."))
     }

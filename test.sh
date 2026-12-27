@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Functional parts run side by side; timing runs alone afterwards so nothing disturbs it.
 cd "${0:A:h}"; B=./Perch.app/Contents/MacOS/perch; T=$(mktemp -d); rc=0
-parts=(ui safety instant feather box switch bridge agent); jobs_=()
+parts=(early ui safety instant claude feather box switch bridge agent follow ui+ safety+ claude+ feather+); jobs_=()
 for p in $parts; do
   $B selftest $p > $T/$p 2>&1 &
   jobs_+=($!)

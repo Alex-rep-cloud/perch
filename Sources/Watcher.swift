@@ -40,6 +40,9 @@ final class Watcher {
         observer = o
     }
 
+    /// When the app last reported a change.
+    var changed: Double { lock.lock(); defer { lock.unlock() }; return last }
+
     func stop() {
         if let observer { CFRunLoopRemoveSource(Self.loop, AXObserverGetRunLoopSource(observer), .defaultMode) }
         observer = nil

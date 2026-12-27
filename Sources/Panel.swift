@@ -26,16 +26,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var quick = false, later: [String] = [], stale = false, stops = 0
     private var lastScroll: (command: Instant.Command, at: Double, app: String)?
     private var busy: Bool { task != nil || quick }
+    private lazy var live = Live(engine: engine)
+    private var screenSeen: Seen?          // the reading `screen` was made from
 
     func applicationDidFinishLaunching(_: Notification) {
+        if Twin.leave() { return }          // before any shortcut or connection
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "bird", accessibilityDescription: "Perch")
         status.button?.imagePosition = .imageLeading
         registerHotkeys(); buildMenu(); buildPanel(); setUpEar()
         engine.approve = { [weak self] q in
             guard let self else { return false }
-            let (frame, lines) = self.engine.about
-            return self.question(q, yes: "Allow", detail: (lines + ["Asked through Perch."]).joined(separator: "\n"), near: frame)
+            let (frame, lines, message) = self.engine.about
+            return self.question(q, yes: "Allow", detail: (lines + ["Asked through Perch."]).joined(separator: "\n"), message: message, near: frame)
         }
         badge.clicked = { [weak self] in self?.openBox(keep: true) }
         badge.halted = { [weak self] in self?.halt() }
@@ -45,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             self?.question("Let \(who) use your Mac through Perch?", yes: "Allow", detail: "It can read and act in your apps until it disconnects. ⌃⌥⎋ stops it at any time.") ?? false
         }
         server.trusted = { [weak self] pid in DispatchQueue.main.sync { self?.agent as? ClaudeCode }?.owns(pid) ?? false }
+        (agent as? ClaudeCode)?.live = live; engine.stepped = { [live] in live.stepped($0) }
+        server.live = { [live] in live.call($0, $1, $2) }; setLive(quiet: true)
         do { try server.start() } catch { NSLog("Perch: \((error as? Fail)?.msg ?? "\(error)")") }
         if !AXIsProcessTrusted() {
             AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
@@ -76,12 +81,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let w = NSMenuItem(title: "Listen for “Perch”", action: #selector(toggleWake), keyEquivalent: ""); w.target = self; w.state = Config.load().wake && v != "off" ? .on : .off; langs.addItem(w)
         top.submenu = langs; m.addItem(top)
         let f = NSMenuItem(title: "Show the feather", action: #selector(toggleFeather), keyEquivalent: ""); f.target = self; f.state = Config.load().feather ? .on : .off; m.addItem(f)
+        if agent is ClaudeCode {
+            let l = NSMenuItem(title: "Live mode (prototype)", action: #selector(toggleLive), keyEquivalent: ""); l.target = self; l.state = Config.load().live ? .on : .off; m.addItem(l)
+            if live.on, !live.lines.isEmpty { let t = NSMenuItem(title: "Live mode: last times", action: nil, keyEquivalent: ""), s = NSMenu(); live.lines.forEach { s.addItem(withTitle: $0, action: nil, keyEquivalent: "") }; t.submenu = s; m.addItem(t) }
+        }
         add("App limits…", #selector(openPolicy))
         m.addItem(.separator())
         add("Quit Perch", #selector(quit))
         status.menu = m
     }
     @objc private func toggleFeather() { Config.save("feather", Config.load().feather ? "off" : "on"); showFeather(); buildMenu() }
+    @objc private func toggleLive() { Config.save("live", Config.load().live ? "off" : "on"); setLive(); buildMenu() }
+    /// As config.json says, once nothing runs. Claude Code gets its instructions when it starts, so it starts anew, and the conversation with it.
+    private func setLive(quiet: Bool = false) {
+        guard let cc = agent as? ClaudeCode, Config.load().live != live.on else { return }
+        if busy { report("Live mode changes when this task is done"); return }
+        let was = cc.running; if was { cc.reset() }
+        live.on = !live.on; sentScreen = ""; mood()
+        if was { cc.warm() }
+        if status != nil && !quiet { report("Live mode \(live.on ? "on" : "off")" + (was ? ". Claude Code restarted, so this is a new conversation." : "")) }
+    }
     @objc private func typeTo() { openBox() }
     private func showFeather() {
         featherOn = Config.load().feather
@@ -103,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
     /// What the icon shows, and whether it is there at all.
     private func mood() {
+        if live.on { live.follow.on = talking || task != nil }
         if talking || hearing || busy { badge.show(busy ? asking ? .asking : acting ? .working : .thinking : .listening) }
         else if !badge.leaving { badge.leave(badge.mood == .listening ? .idle : .done) }
     }
@@ -213,6 +233,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
     /// Every state of the feather, and a question beside a control, on light and dark windows.
     private func renderFeather(to dir: String) {
+        // Sending in the Claude app: a message long enough to scroll.
+        let long = (1...30).map { "\($0). Water the roses early, before the sun is on them." }.joined(separator: "\n")
+        for (n, m) in [("short", "Please water the roses.\nThank you!"), ("long", long)] {
+            DispatchQueue.global().async { _ = self.question("Send this message in Claude?", yes: "Allow", detail: "To: “Garden plans”\nAsked through Perch.", message: m) }
+            usleep(1_200_000)
+            DispatchQueue.main.sync {
+                guard let q = open.first, let i = Self.shot(q.0) else { print("FAIL  no picture of the send question"); return }
+                try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/send-\(n).png")); q.1(false)
+            }
+        }
         DispatchQueue.global().async { _ = self.question("Click “Send” in Mail?", yes: "Allow", detail: "To: Ada Lovelace\nMessage: “Hello Ada, here are the notes.”\nAsked through Perch.") }
         usleep(1_200_000)
         DispatchQueue.main.sync {
@@ -333,7 +363,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var open: [(NSPanel, (Bool) -> Void)] = []
 
     /// Blocks the calling (background) thread until the person clicks. No answer in 60 s means no.
-    private func question(_ q: String, yes: String, detail: String, near: CGRect? = nil) -> Bool {
+    /// All of a message, never cut: as tall as it needs, then it scrolls, with the bar always visible.
+    private static func whole(_ s: String) -> NSView {
+        let v = NSTextView(frame: NSRect(x: 0, y: 0, width: 364, height: 10)), box = NSScrollView()
+        v.string = s; v.isEditable = false; v.font = .systemFont(ofSize: 12); v.textContainerInset = NSSize(width: 4, height: 6)
+        v.isVerticallyResizable = true; v.autoresizingMask = .width; v.textContainer?.widthTracksTextView = true
+        box.documentView = v; box.hasVerticalScroller = true; box.autohidesScrollers = false; box.scrollerStyle = .legacy; box.borderType = .lineBorder
+        box.translatesAutoresizingMaskIntoConstraints = false; box.widthAnchor.constraint(equalToConstant: 364).isActive = true
+        let w = 364 - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) - 20
+        let h = (s as NSString).boundingRect(with: NSSize(width: w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], attributes: [.font: v.font!]).height
+        box.heightAnchor.constraint(equalToConstant: min(260, ceil(h) + 18)).isActive = true
+        box.setAccessibilityLabel("The whole message")
+        return box
+    }
+
+    private func question(_ q: String, yes: String, detail: String, message: String? = nil, near: CGRect? = nil) -> Bool {
         let done = DispatchSemaphore(value: 0)
         var answer = false, finish: ((Bool) -> Void)?
         DispatchQueue.main.async {
@@ -349,13 +393,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let d = NSTextField(wrappingLabelWithString: detail); d.font = .systemFont(ofSize: 12); d.textColor = .secondaryLabelColor
             // No key equivalents: a stray Return must never count as consent.
             let no = NSButton(title: "Don’t Allow", target: self, action: #selector(self.answerNo(_:))), ok = NSButton(title: yes, target: self, action: #selector(self.answerYes(_:)))
-            let row = NSStackView(views: [no, ok]), all = NSStackView(views: [t, d, row])
+            let row = NSStackView(views: [no, ok]), all = NSStackView(views: [t, d] + (message.map { [Self.whole($0)] } ?? []) + [row])
             all.orientation = .vertical; all.alignment = .leading; all.spacing = 8
             all.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 16, right: 18)
-            all.setCustomSpacing(14, after: d)
+            all.setCustomSpacing(14, after: all.arrangedSubviews[all.arrangedSubviews.count - 2])
             t.preferredMaxLayoutWidth = 364; d.preferredMaxLayoutWidth = 364
             t.widthAnchor.constraint(equalToConstant: 364).isActive = true
-            p.contentView = all; p.setContentSize(all.fittingSize)
+            p.contentView = all; p.setContentSize(NSSize(width: 400, height: all.fittingSize.height))
             // Read before you allow: for a second only "no" counts.
             ok.isEnabled = false; self.shown[ObjectIdentifier(p)] = nowMs()
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.pause / 1000) { ok.isEnabled = true }
@@ -587,26 +631,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let (o, ok) = self.engine.run("look", args)
             DispatchQueue.main.async {
                 self.quick = false; defer { self.mood() }
-                if self.stops == stopped { self.stale = false; self.screenApp = front?.localizedName; self.screen = ok ? o.text : nil; self.tell(text) }
+                if self.stops == stopped { self.stale = false; self.screenApp = front?.localizedName; self.screen = ok ? o.text : nil; self.screenSeen = o.seen; self.tell(text) }
                 self.drain()
             }
         }
     }
 
     private func tell(_ text: String) {
+        if task == nil { setLive() }
         let shown = talking ? pointer.collect(sentence: sentenceAt) : (nil, false)
         // The screen again only when it is a different window or the person changed something in it.
         let head = (screen ?? "").split(separator: "\n").first.map { $0.split(separator: "[").first.map(String.init) ?? "" } ?? ""
         let fresh = !talking || head != sentScreen || shown.1
-        let m = Ask(text: text, screen: fresh ? screen : nil, app: screenApp, shown: shown.0)
+        var m = Ask(text: text, screen: fresh ? screen : nil, app: screenApp, shown: shown.0)
+        if live.on { (m.screen, m.app) = live.follow.message(screen, screen == nil ? nil : screenSeen, app: screenApp) }       // only what Claude has not seen
         if screen != nil { sentScreen = head }
         screen = nil
         note("You: \(text)")
         if task != nil { agent.say(m); return }
         answer(""); answerFrom = 0
         defer { mood() }
-        task = Task { [agent] in
-            await agent.send(m) { e in
+        task = Task { [agent, ask = m] in
+            await agent.send(ask) { e in
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     switch e {
@@ -634,6 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             if halted { badge.tell("Stopped", for: 1.6) } else if let problem { badge.say(problem) } else if all.isEmpty { badge.tell("Done", for: 1.6) } else { badge.say(all) }
         }
         if problem != nil && !talking { badge.leave(halted ? .idle : .failed) }
+        setLive(); if live.on && status != nil { buildMenu() }
         drain()
     }
 
@@ -704,7 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let (o, ok) = self.engine.run("look", args)
             DispatchQueue.main.async {
                 guard self.screenApp == name, self.task == nil, !self.quick else { return }
-                self.screen = ok ? o.text : nil; self.stale = false
+                self.screen = ok ? o.text : nil; self.screenSeen = o.seen; self.stale = false
                 if !ok && self.panel.isVisible { self.note(o.text) }
             }
         }

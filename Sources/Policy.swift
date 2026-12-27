@@ -1,6 +1,7 @@
 import AppKit
 
-enum Tier: String { case off, view, click, full }
+/// `prompt` is for the Claude app alone: read, open chats, write a message, and send it once the person has approved it. See ClaudeWindow.
+enum Tier: String { case off, view, prompt, click, full }
 
 /// What Perch may do in each app. Enforced here, in the app that holds the permission, not by the model.
 enum Policy {
@@ -10,7 +11,7 @@ enum Policy {
     /// Never controllable, whatever policy.json says: these are where a person approves things.
     private static let locked: Set<String> = [
         "com.apple.securityagent", "com.apple.localauthentication.uiagent", "com.apple.coreservices.uiagent",
-        "com.apple.usernotificationcenter", "com.anthropic.claudefordesktop", "local.perch.app",
+        "com.apple.usernotificationcenter", "local.perch.app",
     ]
     private static let off = ["1password", "bitwarden", "lastpass", "dashlane", "keepass", "com.apple.passwords", "com.apple.keychainaccess"]
     private static let view = [
@@ -36,7 +37,10 @@ enum Policy {
     static func tier(_ bundle: String, changes: [String: String]? = nil) -> Tier {
         let b = bundle.lowercased()
         if locked.contains(b) { return .off }
-        if let t = (changes ?? saved()).first(where: { $0.key.lowercased() == b }).flatMap({ Tier(rawValue: $0.value) }) { return t }
+        let chosen = (changes ?? saved()).first(where: { $0.key.lowercased() == b }).flatMap({ Tier(rawValue: $0.value) })
+        // People approve what other Claudes do in there, so it can be closed further but never opened wider.
+        if b == ClaudeWindow.bundle { return chosen == .off || chosen == .view ? chosen! : .prompt }
+        if let t = chosen, t != .prompt { return t }
         if off.contains(where: b.contains) { return .off }
         if view.contains(where: b.hasPrefix) { return .view }
         if click.contains(where: b.hasPrefix) { return .click }
@@ -88,6 +92,22 @@ enum Policy {
     static func isBrowser(_ bundle: String) -> Bool {
         let b = bundle.lowercased()
         return (isChromium(b) || ["com.apple.safari", "org.mozilla.firefox", "org.mozilla.nightly", "com.openai.atlas"].contains(where: b.hasPrefix)) && !b.contains(".webapp.") && !b.contains(".app.")
+    }
+    /// Browsers, and web apps made from them: what they show is a page.
+    static func showsPages(_ bundle: String) -> Bool { isChromium(bundle) || ["com.apple.safari", "org.mozilla.", "com.openai.atlas"].contains(where: bundle.lowercased().hasPrefix) }
+    /// claude.ai and everything under it. claude.ai.example.com is somebody else.
+    static func isClaude(_ u: URL?) -> Bool {
+        guard var u else { return false }
+        if u.scheme?.lowercased() == "blob" { guard let inner = URL(string: String(u.absoluteString.dropFirst(5))) else { return false }; u = inner }
+        var h = (u.host ?? "").lowercased(); while h.hasSuffix(".") { h.removeLast() }
+        return h == "claude.ai" || h.hasSuffix(".claude.ai")
+    }
+    /// The browser's own shortcuts, for tabs, going back and reloading. On claude.ai no other key is pressed.
+    static func isBrowserKey(_ code: CGKeyCode, _ flags: CGEventFlags) -> Bool { browserKeys.contains { $0.0 == code && $0.1.rawValue == flags.rawValue } }
+    private static let browserKeys = ["cmd+t", "cmd+shift+t", "cmd+w", "cmd+n", "cmd+l", "cmd+r", "cmd+shift+r", "cmd++", "cmd+-", "cmd+[", "cmd+]", "cmd+shift+[", "cmd+shift+]", "cmd+opt+left", "cmd+opt+right", "ctrl+tab", "ctrl+shift+tab", "cmd+q"].compactMap(Input.parse)
+    static func isBrowserMenu(_ path: String) -> Bool {
+        let top = path.split(separator: ">").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        return ["file", "view", "history", "tab", "window", "fichier", "présentation", "affichage", "historique", "onglet", "fenêtre"].contains(top)
     }
     static func isChromium(_ bundle: String) -> Bool {
         ["com.google.chrome", "com.brave.browser", "com.microsoft.edgemac", "com.vivaldi", "com.operasoftware", "company.thebrowser"].contains(where: bundle.lowercased().hasPrefix)

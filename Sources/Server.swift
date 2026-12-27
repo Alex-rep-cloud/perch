@@ -8,6 +8,8 @@ final class Server {
     var admit: (String) -> Bool
     /// Connections made by the panel's own Claude Code process need no question: the person just asked it something.
     var trusted: (pid_t) -> Bool = { _ in false }
+    /// Live mode: takes calls of the panel's own Claude Code first. Nil answers go the usual way.
+    var live: ((String, String?, [String: Any]) -> (Output, Bool)?)?
     private var fd: Int32 = -1
 
     init(engine: Engine, path: String, admit: @escaping (String) -> Bool) { self.engine = engine; self.path = path; self.admit = admit }
@@ -35,15 +37,15 @@ final class Server {
         defer { close(c) }
         Sock.quiet(c)
         guard let pid = Peer.verified(c) else { return }   // same user AND same code signature as this app
-        var admitted = false
+        var admitted = false, mine = false
         let r = LineReader(c)
         while let line = r.next() {
             guard let m = parseObj(line), let tool = m["tool"] as? String else { return }
             if !admitted {
-                admitted = trusted(pid) || admit(Peer.parentName(pid))
+                mine = trusted(pid); admitted = mine || admit(Peer.parentName(pid))
                 if !admitted { _ = Sock.send(c, ["ok": false, "text": "The user did not allow this connection. Ask them before trying again."]); return }
             }
-            let (out, ok) = engine.run(tool, m["args"] as? [String: Any] ?? [:])
+            let args = m["args"] as? [String: Any] ?? [:], (out, ok) = (mine ? live?(tool, m["id"] as? String, args) : nil) ?? engine.run(tool, args, panel: mine)
             var reply: [String: Any] = ["ok": ok, "text": out.text]
             if let j = out.jpeg { reply["jpeg"] = j.base64EncodedString() }
             if !Sock.send(c, reply) { return }

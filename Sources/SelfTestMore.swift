@@ -40,7 +40,7 @@ extension SelfTest {
         e.approve = { asked.append($0); return answer }
         let c = Counter()
         var boxes: [NSView] = []
-        func act(_ steps: [[String: Any]]) -> (String, Bool) { asked = []; let (o, ok) = e.run("act", ["steps": steps]); return (o.text, ok) }
+        func act(_ steps: [[String: Any]]) -> (String, Bool) { asked = []; let (o, ok) = e.drive(["steps": steps]); return (o.text, ok) }
         func id(_ words: String) -> Int { Int(e.run("look", ["find": words]).0.text.split(separator: "\n").last?.split(separator: " ").first ?? "") ?? -1 }
         func clear() { main { boxes.forEach { $0.removeFromSuperview() }; boxes = [] }; e.focusId = nil }
         func box(_ role: String, _ sub: String?, _ words: [String], _ views: @escaping () -> [NSView]) {
@@ -139,7 +139,7 @@ extension SelfTest {
         }
         let n1 = c.n; r = act([["do": "menu", "paths": ["Nope > Nope"], "char": "["]])
         check("else by its shortcut", r.1 && c.n == n1 + 1, r.0)
-        let none = e.run("act", ["steps": [["do": "menu", "paths": ["Nope > Nope"], "char": "%"]]]).0
+        let none = e.drive(["steps": [["do": "menu", "paths": ["Nope > Nope"], "char": "%"]]]).0
         check("no such command is told apart", none.fail?.unresolved == true, none.text)
         main { NSApp.mainMenu = had }
     }
@@ -256,7 +256,7 @@ extension SelfTest {
         // What it says
         let e = Engine(); e.onlyPid = getpid(); e.approve = { _ in false }
         var cues: [Cue] = []; e.cue = { cues.append($0) }
-        func act(_ s: [[String: Any]]) -> [String] { cues = []; _ = e.run("act", ["steps": s]); return cues.map(\.label) }
+        func act(_ s: [[String: Any]]) -> [String] { cues = []; _ = e.drive(["steps": s]); return cues.map(\.label) }
         func id(_ words: String) -> Int { Int(e.run("look", ["find": words]).0.text.split(separator: "\n").last?.split(separator: " ").first ?? "") ?? -1 }
         var l = act([["do": "set", "text": "Full name", "value": "top secret words"], ["do": "click", "text": "Greet"]])
         check("it names the action and the control", l == ["Typing in Full name", "Clicking Greet", ""] && cues[0].frame != nil, "\(l)")
@@ -269,7 +269,7 @@ extension SelfTest {
         check("a refusal is told apart from a failure", act([["do": "click", "text": "Send"]]).last == "Left it alone" && act([["do": "click", "text": "Nope", "ms": 20]]).last == "That did not work" && cues.last?.kind == .end)
 
         // What a question says
-        var about: (CGRect?, [String]) = (nil, [])
+        var about: (CGRect?, [String], String?) = (nil, [], nil)
         e.approve = { _ in about = e.about; return false }
         func compose(_ to: String, _ texts: [String], _ label: String = "To:") -> [String] {
             let box = main { () -> NSView in
@@ -278,7 +278,7 @@ extension SelfTest {
                 for (i, t) in texts.enumerated() { let v = NSTextView(frame: NSRect(x: 10, y: 180 - CGFloat(i) * 70, width: 300, height: 60)); v.string = t; b.addSubview(v) }
                 return b
             }
-            about = (nil, []); _ = e.run("act", ["steps": [["do": "click", "text": "Send"]]]); main { box.removeFromSuperview() }; return about.1
+            about = (nil, [], nil); _ = e.drive(["steps": [["do": "click", "text": "Send"]]]); main { box.removeFromSuperview() }; return about.1
         }
         var m = compose("Ada Lovelace", ["Hello Ada\nsecond line"])
         check("Send shows to whom and the first line", m == ["To: Ada Lovelace", "Message: “Hello Ada”"] && about.0 != nil, "\(m)")
@@ -491,6 +491,10 @@ extension SelfTest {
     static func web() {
         AX.onMain = false
         check("Perch has permission", AXIsProcessTrusted()); if !AXIsProcessTrusted() { return }
+        if NSRunningApplication.runningApplications(withBundleIdentifier: ClaudeWindow.bundle).first != nil {
+            let whole = Engine(), mine = whole.run("apps", [:]).0.text, other = whole.run("apps", [:], panel: false).0.text
+            check("only Perch's own panel gets it, not other Claudes", mine.contains("Claude [prompt]") && other.contains("Claude [off]") && !other.contains("[prompt]"), mine + "\n--\n" + other)
+        }
         let p = Process(); p.executableURL = Bundle.main.executableURL; p.arguments = ["selftest", "page"]; try? p.run()
         defer { p.terminate() }
         let e = Engine(); e.onlyPid = p.processIdentifier
@@ -499,7 +503,7 @@ extension SelfTest {
         let end = nowMs() + 8000; while nowMs() < end, !look().contains("Next") { usleep(100_000) }
         print(look())
         func id(_ words: String) -> Int { Int(look(words).split(separator: "\n").last?.split(separator: " ").first ?? "") ?? -1 }
-        func act(_ s: [String: Any]) -> (Output, Bool) { asked = []; return e.run("act", ["steps": [s]]) }
+        func act(_ s: [String: Any]) -> (Output, Bool) { asked = []; return e.drive(["steps": [s]]) }
         for (b, quote) in [("continue", "€49"), ("oui", "supprimés")] {
             _ = act(["do": "click", "id": id("button \(b)")]); check("web dialog: \(b) asks, with the text", asked.count == 1 && asked[0].contains(quote), "\(asked)"); print("      " + asked.joined())
         }

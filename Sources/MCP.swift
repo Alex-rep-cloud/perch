@@ -18,11 +18,11 @@ enum MCP {
             return nil
         }
         func reply(_ id: Any, _ body: [String: Any]) { _ = Sock.send(1, body.merging(["jsonrpc": "2.0", "id": id]) { a, _ in a }) }
-        func call(_ tool: String, _ args: [String: Any]) -> [String: Any] {
+        func call(_ tool: String, _ args: [String: Any], _ id: String?) -> [String: Any] {
             func text(_ t: String) -> [String: Any] { ["content": [["type": "text", "text": t]], "isError": true] }
             if conn == nil { conn = open() }
             guard let c = conn else { return text("Perch is not running. Ask the user to open Perch.app.") }
-            guard Sock.send(c.fd, ["tool": tool, "args": args]), let l = c.r.next(), let m = parseObj(l) else {
+            guard Sock.send(c.fd, ["tool": tool, "args": args].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }), let l = c.r.next(), let m = parseObj(l) else {
                 close(c.fd); conn = nil
                 // Not repeated automatically: the steps may already have run.
                 return text("Lost the connection to Perch, so it is not known whether this ran. Look before trying again.")
@@ -44,7 +44,7 @@ enum MCP {
                     let ro = t["name"] as? String != "act"
                     return ["name": t["name"]!, "description": t["description"]!, "inputSchema": t["input_schema"]!, "annotations": ["readOnlyHint": ro]]
                 }]])
-            case "tools/call": reply(id, ["result": call(p["name"] as? String ?? "", p["arguments"] as? [String: Any] ?? [:])])
+            case "tools/call": reply(id, ["result": call(p["name"] as? String ?? "", p["arguments"] as? [String: Any] ?? [:], (p["_meta"] as? [String: Any])?["claudecode/toolUseId"] as? String)])
             case "ping": reply(id, ["result": [String: Any]()])
             default: reply(id, ["error": ["code": -32601, "message": "unknown method"]])
             }

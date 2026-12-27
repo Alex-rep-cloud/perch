@@ -4,7 +4,7 @@ import ScreenCaptureKit
 
 /// `unresolved`: the app has no such command, and nothing was done.
 struct Fail: Error { let msg: String, unresolved: Bool, refused: Bool; init(_ m: String, unresolved: Bool = false, refused: Bool = false) { msg = m; self.unresolved = unresolved; self.refused = refused } }
-struct Output { var text: String; var jpeg: Data? = nil; var fail: Fail? = nil; var stepMs = 0.0 }
+struct Output { var text: String; var jpeg: Data? = nil; var fail: Fail? = nil; var stepMs = 0.0; var seen: Seen? = nil }
 
 final class Target {
     let pid: pid_t, name: String, bundle: String, app: AXUIElement
@@ -40,12 +40,18 @@ final class Engine {
     var cue: ((Cue) -> Void)?
     /// What the question now being asked is about: the control, and what is known about the message it sends.
     private var ending = ""         // why the batch ended early, in words fit for the feather
-    private(set) var about: (frame: CGRect?, lines: [String]) = (nil, [])
+    private(set) var about: (frame: CGRect?, lines: [String], message: String?) = (nil, [], nil)
     /// Self-test only: every other process is out of reach when this is set.
-    var onlyPid: pid_t?
+    var onlyPid: pid_t?, onlyTier = Tier.full, onlyPages = false
+    /// Whether the call comes from Perch's own panel. Other Claudes that use Perch get no hold of the Claude app at all.
+    private var fromPanel = true
+    private func tier(of bundle: String) -> Tier { let t = Policy.tier(bundle); return t == .prompt && !fromPanel ? .off : t }
+    private var written: [String: String] = [:]     // what Perch itself last put in a message box of the Claude app, by its name
     /// Self-test only: stands in for the keyboard focus, which a window that is not in front does not have.
     var focusId: Int?
 
+    /// Told when a step starts and when it is done; only live mode listens.
+    var stepped: ((Bool) -> Void)?
     private let q = DispatchQueue(label: "perch.engine", qos: .userInteractive)
     private var targets: [pid_t: Target] = [:]
     private let targetsLock = NSLock()
@@ -97,8 +103,28 @@ final class Engine {
     /// While locked, macOS hides every window, and nobody is there to approve anything.
     static var locked: Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
 
-    func run(_ tool: String, _ args: [String: Any]) -> (Output, Bool) {
-        q.sync {
+    // Live mode: what runs or waits to run, so that watching gives way to it.
+    private var calls = 0
+    var wanted: Bool { stopLock.lock(); defer { stopLock.unlock() }; return calls > 0 }
+    private func want(_ n: Int) { stopLock.lock(); calls += n; stopLock.unlock() }
+    private func frontTarget() -> Target? {
+        if let p = onlyPid { return onlyTier == .off ? nil : cached(p, "SelfTest", "local.perch.selftest", nil) }
+        guard let a = NSWorkspace.shared.frontmostApplication, Policy.tier(a.bundleIdentifier ?? "") != .off else { return nil }
+        return cached(a.processIdentifier, a.localizedName ?? "?", a.bundleIdentifier ?? "", a.bundleURL)
+    }
+    func front() -> (pid: pid_t, changed: Double, reports: Bool)? { stopped || Self.locked ? nil : frontTarget().map { ($0.pid, $0.watcher.changed, $0.watcher.live) } }
+    /// The front window, read beside the queue so that no action waits for it. Given up as soon as one is wanted.
+    func glance() -> Seen? {
+        guard !stopped, !Self.locked, !wanted, let t = frontTarget(), let w = try? window(t) else { return nil }
+        let s = t.reader.read(w) { [unowned self] in wanted || stopped }
+        return s.givenUp ? nil : Seen(pid: t.pid, name: t.name, bundle: t.bundle, window: w, snap: s)
+    }
+
+    /// `feed`: the steps are still being written; more of them come from there.
+    func run(_ tool: String, _ args: [String: Any], panel: Bool = true, feed: Feed? = nil) -> (Output, Bool) {
+        want(1); defer { want(-1) }
+        return q.sync {
+            fromPanel = panel
             do {
                 if stopped { throw Fail("The user pressed Stop. Do not retry. They can resume from the Perch menu.") }
                 if Self.locked { throw Fail("The Mac is locked, so Perch does nothing. Ask the user to unlock it.") }
@@ -108,7 +134,7 @@ final class Engine {
                 defer { activity(nil); if tool == "act" { cue?(Cue(kind: .end, label: ending)); ending = "" } }
                 switch tool {
                 case "look": return (try look(args), true)
-                case "act": return try act(args)
+                case "act": return try act(args, feed)
                 case "shot": return (try capture(args), true)
                 case "apps": return (apps(), true)
                 default: throw Fail("Unknown tool \(tool)")
@@ -130,23 +156,26 @@ final class Engine {
         } else { app = NSWorkspace.shared.frontmostApplication }
         guard let app else { throw Fail("\(name ?? "That app") is not running. Use a step {\"do\":\"open\",\"app\":\"…\"} to open it.") }
         let b = app.bundleIdentifier ?? "", n = app.localizedName ?? "?"
-        if Policy.tier(b) == .off { throw Fail("\(n) is off limits to Perch.") }
+        if tier(of: b) == .off { throw Fail("\(n) is off limits to Perch.") }
         return cached(app.processIdentifier, n, b, app.bundleURL)
     }
 
     private func cached(_ pid: pid_t, _ n: String, _ b: String, _ url: URL?) -> Target {
-        if let t = targets[pid], t.bundle == b { return t }
+        targetsLock.lock(); let old = targets[pid]; targetsLock.unlock()
+        if let old, old.bundle == b { return old }
         let t = Target(pid: pid, name: n, bundle: b, url: url)
-        targetsLock.lock(); targets = targets.filter { kill($0.key, 0) == 0 }; targets[pid] = t; targetsLock.unlock()
+        targetsLock.lock(); defer { targetsLock.unlock() }
+        if let other = targets[pid], other.bundle == b, other !== old { return other }      // made meanwhile by the one who watches
+        targets = targets.filter { kill($0.key, 0) == 0 }; targets[pid] = t
         return t
     }
 
-    private func tier(_ t: Target) -> Tier { onlyPid != nil ? .full : Policy.tier(t.bundle) }
+    private func tier(_ t: Target) -> Tier { onlyPid != nil ? onlyTier : tier(of: t.bundle) }
 
     private func need(_ want: Tier, _ t: Target, _ what: String) throws {
         let have = tier(t)
         let ok = want == .click ? (have == .click || have == .full) : have == .full
-        if !ok { throw Fail("Perch may only \(have == .click ? "left-click" : "look") in \(t.name), so it cannot \(what). Do not work around this; tell the user.") }
+        if !ok { throw Fail("Perch may only \(have == .click ? "left-click" : have == .prompt ? "write messages and open chats" : "look") in \(t.name), so it cannot \(what). Do not work around this; tell the user.") }
     }
 
     private func window(_ t: Target, _ title: String? = nil) throws -> AXUIElement {
@@ -179,19 +208,19 @@ final class Engine {
         if !others.isEmpty { head += "\nother windows: " + others.prefix(8).map { "\"\($0)\"" }.joined(separator: ", ") }
         if s.truncated { head += "\nCUT SHORT: this window is very large. Use find, or shot." }
         if s.nodes.count < 4 { head += "\nThis app exposes little here; use shot." }
-        return Output(text: head + "\n" + body)
+        return Output(text: head + "\n" + body, seen: (a["find"] as? String)?.isEmpty ?? true ? Seen(pid: t.pid, name: t.name, bundle: t.bundle, window: w, snap: s) : nil)
     }
 
     private func apps() -> Output {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         return Output(text: NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map {
-            "\($0.localizedName ?? "?") [\(Policy.tier($0.bundleIdentifier ?? "").rawValue)]\($0.processIdentifier == front ? " front" : "")"
+            "\($0.localizedName ?? "?") [\(tier(of: $0.bundleIdentifier ?? "").rawValue)]\($0.processIdentifier == front ? " front" : "")"
         }.joined(separator: "\n"))
     }
 
     // MARK: act
 
-    private func act(_ a: [String: Any]) throws -> (Output, Bool) {
+    private func act(_ a: [String: Any], _ feed: Feed? = nil) throws -> (Output, Bool) {
         guard let steps = a["steps"] as? [[String: Any]], !steps.isEmpty else { throw Fail("steps must be a non-empty list") }
         stopLock.lock(); batchBreaks = a["since"] as? Int ?? breaks; stopLock.unlock()
         if steps.count > 40 { throw Fail("At most 40 steps per call.") }
@@ -201,10 +230,11 @@ final class Engine {
             t = try target(app)
             if t!.last == nil, let w = try? window(t!) { t!.last = t!.reader.read(w) }
         }
-        for (i, s) in steps.enumerated() {
+        feed?.halted = { [unowned self] in stopped || interrupted }
+        for (i, s) in (feed.map { AnySequence($0) } ?? AnySequence(steps)).enumerated() {
             let kind = s["do"] as? String ?? "?"
             let t0 = nowMs()
-            began = t0
+            began = t0; stepped?(false)
             do {
                 if stopped || interrupted { throw Fail("stopped by the user") }
                 if Self.locked { throw Fail("the Mac was locked") }
@@ -212,20 +242,21 @@ final class Engine {
                     guard let n = s["app"] as? String else { throw Fail("open needs app") }
                     try open(n); app = n; t = try target(app)
                     spent += nowMs() - t0
-                    log.append("\(i + 1) open ok \(Int(nowMs() - t0))ms")
+                    log.append("\(i + 1) open ok \(Int(nowMs() - t0))ms"); stepped?(true)
                     continue
                 }
                 if t == nil { t = try target(app) }
                 activity("\(kind) in \(t!.name)")
                 let note = try step(kind, s, t!)
                 spent += nowMs() - t0
-                log.append("\(i + 1) \(kind) ok\(note.isEmpty ? "" : " (\(note))") \(Int(nowMs() - t0))ms")
+                log.append("\(i + 1) \(kind) ok\(note.isEmpty ? "" : " (\(note))") \(Int(nowMs() - t0))ms"); stepped?(true)
             } catch let f as Fail {
                 log.append("\(i + 1) \(kind) FAILED: \(f.msg)")
-                if i + 1 < steps.count { log.append("steps \(i + 2)-\(steps.count) not run") }
+                if feed != nil { log.append("later steps not run") } else if i + 1 < steps.count { log.append("steps \(i + 2)-\(steps.count) not run") }
                 failed = f; ending = stopped || interrupted ? "Stopped" : f.refused ? "Left it alone" : "That did not work"; break
             }
         }
+        if failed == nil, let why = feed?.problem { failed = Fail(why); log.append("ENDED HERE: \(why). Later steps not run"); ending = "Stopped" }
         func out(_ s: String) -> (Output, Bool) { (Output(text: s, fail: failed, stepMs: spent), failed == nil) }
         guard let t else { return out(log.joined(separator: "\n")) }
         t.watcher.settle(since: began)
@@ -233,7 +264,9 @@ final class Engine {
         let s = t.reader.read(w)
         let d = t.last.map { Reader.diff($0, s) } ?? s.text
         t.last = s
-        return out(log.joined(separator: "\n") + "\n" + d)
+        var o = out(log.joined(separator: "\n") + "\n" + d)
+        o.0.seen = Seen(pid: t.pid, name: t.name, bundle: t.bundle, window: w, snap: s)
+        return o
     }
 
     static let appFolders = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", NSHomeDirectory() + "/Applications"]
@@ -244,7 +277,7 @@ final class Engine {
         guard !name.contains("/"), let url = running?.bundleURL ?? ws.urlForApplication(withBundleIdentifier: name)
             ?? Self.appFolders.map({ URL(fileURLWithPath: "\($0)/\(name).app") }).first(where: { FileManager.default.fileExists(atPath: $0.path) })
         else { throw Fail("No app called \(name).") }
-        if Policy.tier(Bundle(url: url)?.bundleIdentifier ?? "") == .off { throw Fail("\(name) is off limits to Perch.") }
+        if tier(of: Bundle(url: url)?.bundleIdentifier ?? "") == .off { throw Fail("\(name) is off limits to Perch.") }
         cue?(Cue(kind: .work, label: "Opening \(Self.short(url.deletingPathExtension().lastPathComponent))"))
         let done = DispatchSemaphore(value: 0)
         var err: Error?, opened: NSRunningApplication?
@@ -396,26 +429,224 @@ final class Engine {
     }
 
     /// `e`: the control concerned. `sends`: it sends a message, so say to whom and what, as far as the window tells.
-    private func ask(_ question: String, _ e: AXUIElement? = nil, sends: Bool = false, _ t: Target? = nil) throws {
-        about = (e.flatMap(AX.frame), sends ? t.map(message) ?? [] : [])
+    private func ask(_ question: String, _ e: AXUIElement? = nil, sends: Bool = false, _ t: Target? = nil, lines: [String] = [], message whole: String? = nil) throws {
+        about = (e.flatMap(AX.frame), sends ? t.map(message) ?? [] : lines, whole)
         cue?(Cue(kind: .ask, frame: about.frame))
         let ok = approve(question)
-        about = (nil, [])
+        about = (nil, [], nil)
         if interrupted { throw Fail("stopped by the user") }
         if !ok { throw Fail("the user did not approve this. Do not try another way; ask them.", refused: true) }
     }
 
+    // MARK: the Claude app
+
+    /// Everything Perch does in the Claude app goes through here. No key press and no mouse click is ever sent to it:
+    /// its permission requests answer to keys, and one can appear at any moment.
+    private func promptStep(_ kind: String, _ s: [String: Any], _ t: Target) throws -> String? {
+        func no(_ why: String) -> Fail { Fail("\(why). In the Claude app Perch may only open chats and projects, write in the message box, and send with the user's approval. Do not work around this; tell the user to do it themselves.", refused: true) }
+        func seen() throws -> ClaudeWindow { ClaudeWindow(try window(t)) }
+        switch kind {
+        case "wait", "scroll": return nil           // as in any other app
+        case "click", "focus":
+            let (e, _) = try resolve(s, t), w = try seen()
+            guard let i = w.find(e), let el = w.items[i].el else { throw no(w.waiting.map { "Not done: \($0)" } ?? "That is not something Perch may use there") }
+            switch w.place(i) {
+            case .box:
+                show("Going to", el)
+                guard AX.set(el, kAXFocusedAttribute, kCFBooleanTrue) == .success else { throw Fail("cannot be focused") }
+                return ""
+            case .opens where kind == "click": show("Opening a chat", el, named: false); return try pressOnly(el)
+            case .send where kind == "click": return try sendPrompt(t, w.boxes.map { w.items[$0].label }.first { l in w.boxes.contains { w.items[$0].label == l && (try? w.sending($0).get()) == i } } ?? "", seen)
+            case .no(let why): throw no("Not done: \(why)")
+            default: throw no("Not done")
+            }
+        case "set", "type":
+            guard let v = s["value"] as? String else { throw Fail("\(kind) needs value") }
+            let w = try seen()
+            if let why = w.waiting { throw no("Nothing was written: \(why)") }
+            if w.boxes.isEmpty { throw no("Nothing was written: there is no message box Perch knows for sure") }
+            let b: Int
+            if s["id"] != nil || s["text"] != nil {
+                guard let i = w.find(try resolve(s, t).0), w.boxes.contains(i) else { throw no("Nothing was written: that is not a message box") }
+                b = i
+            } else {
+                if w.boxes.count > 1 { throw Fail("there are two message boxes, the chat's and the open thread's; say which by id") }
+                b = w.boxes[0]
+            }
+            return try write(v, add: kind == "type", w, b, t)
+        case "key":
+            guard ["return", "enter"].contains((s["keys"] as? String ?? "").lowercased()) else { throw no("Perch presses no keys there") }
+            let w = try seen()
+            if let why = w.waiting { throw no("Nothing was sent: \(why)") }
+            if w.boxes.count > 1 { throw Fail("there are two message boxes; click the send button of the right one, by id") }
+            guard let b = w.boxes.first else { throw no("Nothing was sent: there is no message box Perch knows for sure") }
+            return try sendPrompt(t, w.items[b].label, seen)
+        default: throw no("Perch does not do that there")
+        }
+    }
+
+    /// A press through accessibility, or nothing.
+    private func pressOnly(_ e: AXUIElement) throws -> String {
+        if AX.copy(e, kAXEnabledAttribute) as? Bool == false { throw Fail("it is disabled") }
+        guard AX.actions(e).contains(kAXPressAction) else { throw Fail("It cannot be pressed without the mouse, and Perch does not use the mouse there. Tell the user.", refused: true) }
+        AXUIElementSetMessagingTimeout(e, 0.4); defer { AXUIElementSetMessagingTimeout(e, 0) }
+        let r = AX.hop { AXUIElementPerformAction(e, kAXPressAction as CFString) }
+        if r == .success { return "" }
+        if r == .cannotComplete { return "sent, app has not answered yet" }
+        throw Fail("it did not take the press")
+    }
+
+    /// Puts text in a message box without a single key press, so a line break cannot send it.
+    private func write(_ v: String, add: Bool, _ w: ClaudeWindow, _ b: Int, _ t: Target) throws -> String {
+        guard let el = w.items[b].el else { throw Fail("the message box is gone") }
+        let name = "\(t.pid) \(w.items[b].label)", new = v.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        if new.unicodeScalars.contains(where: ClaudeWindow.hidden) { throw Fail("the text has invisible characters, so nothing was written") }
+        func value() -> String { ClaudeWindow.plain(AX.string(el, kAXValueAttribute) ?? "") }
+        let old = value()
+        // The person's own draft is not Perch's to throw away.
+        if !add, !old.isEmpty, old != written[name] {
+            try ask("Replace what is written in Claude’s message box?", el, message: ClaudeWindow.visible(old))
+            if value() != old { throw Fail("the message box changed in the meantime, so nothing was written") }
+        }
+        let want = ClaudeWindow.plain(add ? old + new : new)
+        show("Writing in", el)
+        func reads(_ ms: Double) -> Bool { let end = nowMs() + ms; while !ClaudeWindow.same(value(), want) { if nowMs() > end { return false }; usleep(15_000) }; return true }
+        guard AX.settable(el, kAXValueAttribute), AX.set(el, kAXValueAttribute, want as CFString) == .success else { throw Fail("the message box did not take the text, and Perch presses no keys there, so nothing was written. Tell the user") }
+        if !reads(w.web ? 250 : 1000), w.web, value() == old { replaceText(el, want) }      // Safari says yes and does nothing, but it has another way
+        _ = reads(800)
+        usleep(200_000)             // the page may still put its own version back
+        guard reads(0) else { throw Fail("the message box does not hold the text as it should. Nothing was sent. Ask the user to check it") }
+        written[name] = value()
+        return "written, not sent"
+    }
+    private func replaceText(_ e: AXUIElement, _ s: String) {
+        var range: CFTypeRef?, out: CFTypeRef?
+        guard AX.hop({ AXUIElementCopyParameterizedAttributeValue(e, "AXTextMarkerRangeForUIElement" as CFString, e, &range) }) == .success, let range else { return }
+        let op: [String: Any] = ["AXTextOperationType": "TextOperationReplacePreserveCase", "AXTextOperationMarkerRanges": [range], "AXTextOperationReplacementString": s, "AXTextOperationSmartReplace": false]
+        _ = AX.hop { AXUIElementCopyParameterizedAttributeValue(e, "AXTextOperation" as CFString, op as CFDictionary, &out) }
+    }
+
+    // MARK: claude.ai in a browser
+
+    private func showsPages(_ t: Target) -> Bool { onlyPid != nil ? onlyPages : Policy.showsPages(t.bundle) }
+    private func isClaudePage(_ e: AXUIElement, _ url: URL?) -> Bool { url == nil || url!.absoluteString.isEmpty ? ClaudeWindow(e, web: true).looksLikeClaude : Policy.isClaude(url) }
+    /// The claude.ai page an element is in, also when it is in a page inside that page. By the page's own address, never by a title.
+    private func claudePage(_ e: AXUIElement, _ t: Target) -> AXUIElement? {
+        let attrs = [kAXRoleAttribute, kAXSubroleAttribute, kAXURLAttribute, kAXParentAttribute] as CFArray
+        var n: AXUIElement? = e, hops = 0, found: AXUIElement?, unread: AXUIElement?, inPage = false, dialog = false
+        while let x = n, hops < 200, let v = AX.batch(x, attrs), v.count == 4, let role = v[0] as? String {
+            if role == "AXWebArea" {
+                inPage = true
+                if let u = v[2] as? URL, !u.absoluteString.isEmpty { if Policy.isClaude(u) { found = x } } else { unread = x }
+            } else if role == "AXWindow" || role == "AXApplication" {
+                if let found { return found }
+                if let unread, isClaudePage(unread, nil) { return unread }
+                return !inPage && dialog && showsPages(t) ? shownClaudePage(t) : nil       // the browser's own box over the page
+            } else if !inPage, role == "AXSheet" || role == "AXDialog" || ["AXDialog", "AXSystemDialog"].contains(v[1] as? String ?? "") { dialog = true }
+            n = AX.asElement(v[3]); hops += 1
+        }
+        return found ?? (showsPages(t) ? shownClaudePage(t) : nil)         // lost the way up: go by what the window shows
+    }
+    /// The claude.ai page the window shows, if it shows one.
+    private func shownClaudePage(_ t: Target) -> AXUIElement? {
+        guard let w = try? window(t) else { return nil }
+        let attrs = [kAXRoleAttribute, kAXURLAttribute, kAXChildrenAttribute] as CFArray
+        var next = [w], i = 0
+        while i < next.count, i < 3000 {
+            defer { i += 1 }
+            guard let v = AX.batch(next[i], attrs), v.count == 3 else { continue }
+            if v[0] as? String == "AXWebArea" { if isClaudePage(next[i], v[1] as? URL) { return next[i] } } else { next += v[2] as? [AXUIElement] ?? [] }
+        }
+        return nil
+    }
+    private func leaveIt(_ why: String) -> Fail {
+        Fail("\(why). On claude.ai Perch may only read, scroll, follow links, use the navigation, write in the message box, and send with the user's approval. It never answers a permission request, question or dialog there. Do not work around this; tell the user to click it themselves.", refused: true)
+    }
+    private func clickOnClaude(_ e: AXUIElement, _ label: String, _ page: AXUIElement, _ t: Target) throws -> String {
+        let w = ClaudeWindow(page, web: true)
+        if let why = w.waiting { throw leaveIt("Not done: \(why)") }
+        guard let i = w.find(e), let el = w.items[i].el else {
+            // Links in a chat are not among what was read. A link only leads somewhere.
+            if AX.string(e, kAXRoleAttribute) == "AXLink", ClaudeWindow.leads(AX.copy(e, kAXURLAttribute) as? URL) { try gate(e, label, t); show("Clicking", e); return try pressOnly(e) }
+            throw leaveIt("Not done: Perch cannot tell for sure what that does")
+        }
+        switch w.place(i) {
+        case .box: return try focusOnClaude(e, page)
+        case .opens: try gate(el, Self.liveLabel(el), t); show("Clicking", el); return try pressOnly(el)
+        case .send: return try sendPrompt(t, w.boxes.first { (try? w.sending($0).get()) == i }.map { w.items[$0].label } ?? "") { ClaudeWindow(page, web: true) }
+        case .no(let why): throw leaveIt("Not done: \(why)")
+        }
+    }
+    private func focusOnClaude(_ e: AXUIElement, _ page: AXUIElement) throws -> String {
+        let w = ClaudeWindow(page, web: true)
+        guard w.waiting == nil, let i = w.find(e), w.boxes.contains(i), let el = w.items[i].el else { throw leaveIt("Not done: only the message box may be used, and only while nothing waits for an answer") }
+        show("Going to", el)
+        guard AX.set(el, kAXFocusedAttribute, kCFBooleanTrue) == .success else { throw Fail("cannot be focused") }
+        return ""
+    }
+    private func writeOnClaude(_ e: AXUIElement, _ v: String, add: Bool, _ page: AXUIElement, _ t: Target) throws -> String {
+        let w = ClaudeWindow(page, web: true)
+        if let why = w.waiting { throw leaveIt("Nothing was written: \(why)") }
+        guard let i = w.find(e), w.boxes.contains(i) else { throw leaveIt("Nothing was written: that is not the message box") }
+        return try write(v, add: add, w, i, t)
+    }
+    /// Where the next key would go: the page and what has the focus in it, when that is claude.ai. A field of the browser itself, such as the address, is not the page.
+    private func keysGoToClaude(_ t: Target) -> (page: AXUIElement, focus: AXUIElement?)? {
+        let f = focused(t)
+        if let f, let p = claudePage(f, t) { return (p, f) }
+        guard showsPages(t) else { return nil }
+        if let f, isWeb(f) || !["AXWindow", "AXApplication", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXUnknown"].contains(AX.string(f, kAXRoleAttribute) ?? "AXUnknown") { return nil }
+        return shownClaudePage(t).map { ($0, nil) }
+    }
+    /// Not nil when it was dealt with here; no key was pressed then.
+    private func keyOnClaude(_ code: CGKeyCode, _ flags: CGEventFlags, _ t: Target) throws -> String? {
+        guard let (page, f) = keysGoToClaude(t), !Policy.isBrowserKey(code, flags) else { return nil }
+        guard code == 36 || code == 76, flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty else { throw leaveIt("Perch presses no keys on that page") }
+        let w = ClaudeWindow(page, web: true)
+        if let why = w.waiting { throw leaveIt("Nothing was pressed: \(why)") }
+        guard let f, let i = w.find(f), w.boxes.contains(i) else { throw leaveIt("Nothing was pressed: the message box is not in use") }
+        return try sendPrompt(t, w.items[i].label) { ClaudeWindow(page, web: true) }
+    }
+
+    /// Sends what is in the message box, once the person has seen all of it. A message there counts as their own word to another Claude.
+    private func sendPrompt(_ t: Target, _ name: String, _ seen: () throws -> ClaudeWindow) throws -> String {
+        func now() throws -> (button: AXUIElement, box: AXUIElement, text: String, to: String?, title: String) {
+            let w = try seen()
+            if let why = w.waiting { throw Fail("Nothing was sent: \(why). Tell the user.", refused: true) }
+            guard let i = w.boxes.first(where: { w.items[$0].label == name }) else { throw Fail("the message box is gone, so nothing was sent") }
+            guard let b = w.items[try w.sending(i).get()].el, let x = w.items[i].el, let v = AX.string(x, kAXValueAttribute) else { throw Fail("the message box could not be read, so nothing was sent") }
+            return (b, x, v, w.destination(i), w.title)
+        }
+        for turn in 0..<3 {
+            let a = try now()
+            if ClaudeWindow.plain(a.text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw Fail("the message box is empty") }
+            let place = a.to.map { "To: \(ClaudeWindow.visible($0).prefix(240))" } ?? "Perch cannot tell which chat this goes to. The window is called “\(ClaudeWindow.visible(a.title).prefix(120))”."
+            try ask(turn == 0 ? "Send this message in Claude?" : "It changed in the meantime. Send this instead?", a.button, lines: [place], message: ClaudeWindow.visible(ClaudeWindow.plain(a.text)))
+            if stopped || Self.locked { throw Fail("stopped by the user") }
+            let b = try now()
+            guard CFEqual(a.button, b.button), CFEqual(a.box, b.box), a.text == b.text, a.to == b.to, a.title == b.title else { continue }
+            show("Sending", b.button, named: false)
+            let r = try pressOnly(b.button)
+            written["\(t.pid) \(name)"] = nil
+            return r.isEmpty ? "sent" : r
+        }
+        throw Fail("the message kept changing, so nothing was sent")
+    }
+
     private func step(_ kind: String, _ s: [String: Any], _ t: Target) throws -> String {
+        if tier(t) == .prompt, let done = try promptStep(kind, s, t) { return done }
         switch kind {
         case "click":
             try need(.click, t, "click")
             let (e, label) = try resolve(s, t)
+            if let page = claudePage(e, t) { return try clickOnClaude(e, label, page, t) }
             try gate(e, label, t)
             show("Clicking", e)
             return try press(e, t)
         case "double_click", "right_click":
             try need(.full, t, kind)
             let (e, label) = try resolve(s, t)
+            if claudePage(e, t) != nil { throw leaveIt("Not done: only single clicks there") }
             try gate(e, label, t)
             show(kind == "double_click" ? "Double-clicking" : "Right-clicking", e)
             try mouse(center(e), t, right: kind == "right_click", count: kind == "double_click" ? 2 : 1)
@@ -426,6 +657,7 @@ final class Engine {
             let p = CGPoint(x: sh.origin.x + x / sh.scale, y: sh.origin.y + y / sh.scale)
             var hit: AXUIElement?
             AXUIElementCopyElementAtPosition(t.app, Float(p.x), Float(p.y), &hit)
+            if hit.map({ claudePage($0, t) != nil }) ?? (showsPages(t) && shownClaudePage(t) != nil) { throw leaveIt("Not done: no clicking by position there") }
             // What is drawn there may have no label, so say so rather than guess that it is harmless.
             let label = hit.map(Self.liveLabel) ?? ""
             if let hit, !label.isEmpty { try gate(hit, label, t) } else { try ask("Click an unlabelled spot in \(t.name)?", hit) }
@@ -435,6 +667,7 @@ final class Engine {
         case "focus":
             try need(.click, t, "focus")
             let (e, _) = try resolve(s, t)
+            if let page = claudePage(e, t) { return try focusOnClaude(e, page) }
             show("Going to", e)
             guard AX.set(e, kAXFocusedAttribute, kCFBooleanTrue) == .success else { throw Fail("cannot be focused") }
             return ""
@@ -443,16 +676,22 @@ final class Engine {
             guard let v = s["value"] as? String else { throw Fail("set needs value") }
             let (e, _) = try resolve(s, t)
             try refuseSecret(e)
+            if let page = claudePage(e, t) { return try writeOnClaude(e, v, add: false, page, t) }
             show("Typing in", e)
             return try setValue(e, v, t)
         case "type":
             try need(.full, t, "type")
             guard let v = s["value"] as? String else { throw Fail("type needs value") }
+            if let (page, f) = keysGoToClaude(t) {
+                guard let f else { throw leaveIt("Nothing was written: the message box is not in use") }
+                return try writeOnClaude(f, v, add: true, page, t)
+            }
             if cue != nil, let f = focused(t), AX.string(f, kAXSubroleAttribute) != kAXSecureTextFieldSubrole { show("Typing in", f) }
             return try type(v, t)
         case "key":
             try need(.full, t, "press keys")
             guard let k = s["keys"] as? String, let (code, flags) = Input.parse(k) else { throw Fail("cannot read keys", unresolved: true) }
+            if let done = try keyOnClaude(code, flags, t) { return done }
             try gateKey(k, code, flags, t)
             show(Self.keyLabel(k), nil)
             Input.press(code, flags, pid: t.pid)
@@ -460,11 +699,13 @@ final class Engine {
             return ""
         case "menu":
             try need(.full, t, "use menus")
+            let named = (s["paths"] as? [String] ?? []) + [s["path"] as? String].compactMap { $0 }
+            if showsPages(t), !named.allSatisfy(Policy.isBrowserMenu), shownClaudePage(t) != nil { throw leaveIt("Not done: that menu acts on the page") }
             if let paths = s["paths"] as? [String] { return try menu(anyOf: paths, char: s["char"] as? String, t) }
             guard let path = s["path"] as? String else { throw Fail("menu needs path, e.g. \"File > Save\"") }
             return try menu(path, t)
         case "scroll":
-            try need(.click, t, "scroll")
+            if tier(t) != .prompt { try need(.click, t, "scroll") }
             let e = s["id"] != nil || s["text"] != nil ? try resolve(s, t).0 : try window(t)
             show("Scrolling", e, named: false)
             var lines = (s["lines"] as? Int) ?? 10
@@ -708,6 +949,7 @@ final class Engine {
 
     private func capture(_ a: [String: Any]) throws -> Output {
         let t = try target(a["app"] as? String)
+        if tier(t) == .prompt { throw Fail("Perch takes no pictures of \(t.name). Use look.") }
         if onlyPid != nil { throw Fail("no screenshots in self-test") }
         guard CGPreflightScreenCaptureAccess() else { throw Fail("Perch does not have Screen Recording permission. look works without it. If a picture is needed, ask the user to turn it on in System Settings > Privacy & Security.") }
         activity("Screenshot of \(t.name)")

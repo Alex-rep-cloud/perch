@@ -69,7 +69,10 @@ enum Input {
         return (c, flags)
     }
 
+    /// Counts key presses and clicks, so that a test can prove there were none.
+    private(set) static var posted = 0
     static func press(_ code: CGKeyCode, _ flags: CGEventFlags, pid: pid_t) {
+        posted += 1
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
             e?.flags = flags
@@ -78,6 +81,7 @@ enum Input {
     }
 
     static func type(_ text: String, pid: pid_t) {
+        posted += 1
         var chunk: [UniChar] = []
         func flush() {
             guard !chunk.isEmpty else { return }
@@ -99,6 +103,7 @@ enum Input {
     }
 
     static func click(_ p: CGPoint, right: Bool = false, count: Int = 1) {
+        posted += 1
         let back = CGEvent(source: nil)?.location
         let (d, u, b): (CGEventType, CGEventType, CGMouseButton) = right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
         for i in 1...count {

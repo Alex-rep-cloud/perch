@@ -3,10 +3,10 @@ import AVFoundation
 
 /// Checks everything that works without permissions, against a window of its own. It cannot reach other apps (Engine.onlyPid).
 enum SelfTest {
-    static var failures = 0
+    static var failures = 0, count = 0, streamed = false
     static func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
         print((ok ? "ok    " : "FAIL  ") + name + (ok ? "" : "\n      " + detail().replacingOccurrences(of: "\n", with: "\n      ")))
-        if !ok { failures += 1 }
+        count += 1; if !ok { failures += 1 }
     }
 
     final class Fixture: NSObject, NSTableViewDataSource, NSTableViewDelegate {
@@ -54,12 +54,15 @@ enum SelfTest {
 
     static func run(_ part: String) -> Never {
         if part == "page" { page() }
+        if part == "claudepage" { claudePage(CommandLine.arguments[3]) }
+        if part == "early" { early() }
+        let live = part.hasSuffix("+"), part = live ? String(part.dropLast()) : part; streamed = live       // "ui+": the same checks, each act call streamed in live mode
         if Engine.locked && part != "voice" && part != "wake" && part != "switch" {
             let (o, ok) = Engine().run("look", [:])
             print("NOT RUN  \(part): the screen is locked. Perch refuses while locked: \(!ok && o.text.contains("locked") ? "ok" : "FAIL")"); exit(4)
         }
         AX.onMain = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : part == "web" ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : part == "timing" ? 150 : ["web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let fx = Fixture()
@@ -67,6 +70,7 @@ enum SelfTest {
             usleep(300_000)
             if part == "pixels" { let d = DispatchQueue.main.sync { AppDelegate() }; d.render(to: CommandLine.arguments[3]); exit(0) }
             body(fx, part)
+            if count == 0 && part != "bench" { print("FAIL  no such part: \(part)"); exit(1) }
             print(failures == 0 ? "\nall passed" : "\n\(failures) FAILED")
             exit(failures == 0 ? 0 : 1)
         }
@@ -78,11 +82,15 @@ enum SelfTest {
         let e = Engine(); e.onlyPid = getpid()
         var asked: [String] = [], answer = false
         e.approve = { asked.append($0); return answer }
-        func act(_ s: String) -> (String, Bool) { let (o, ok) = e.run("act", parseObj(Data("{\"steps\":\(s)}".utf8)) ?? [:]); return (o.text, ok) }
+        func act(_ s: String) -> (String, Bool) { let (o, ok) = e.drive(parseObj(Data("{\"steps\":\(s)}".utf8)) ?? [:]); return (o.text, ok) }
         func main<T>(_ f: @escaping () -> T) -> T { DispatchQueue.main.sync(execute: f) }
 
         if part == "safety" { safety(fx) }
+        if part == "follow" { follow(fx) }
+        if part == "timing" { timing(fx) }
         if part == "instant" { instant(fx) }
+        if part == "claude" { claude(fx); browser(fx); twin() }
+        if part == "site" { site() }
         if part == "feather" { feather(fx) }
         if part == "switch" { voiceSwitch() }
         if part == "box" { box(fx) }
@@ -115,7 +123,7 @@ enum SelfTest {
         func tier(_ b: String, _ c: [String: String] = [:]) -> Tier { Policy.tier(b, changes: c) }
         check("policy tiers", tier("com.apple.Safari") == .view && tier("com.apple.Terminal") == .click && tier("com.1password.1password") == .off && tier("com.apple.Notes") == .full)
         check("policy file changes one app only", tier("com.apple.Safari", ["com.apple.Safari": "full"]) == .full && tier("com.google.Chrome", ["com.apple.Safari": "full"]) == .view)
-        check("policy file cannot unlock approvals", ["com.anthropic.claudefordesktop", "local.perch.app", "com.apple.SecurityAgent"].allSatisfy { tier($0, [$0: "full"]) == .off })
+        check("policy file cannot unlock approvals", ["local.perch.app", "com.apple.SecurityAgent"].allSatisfy { b in ["full", "click", "prompt", "view"].allSatisfy { tier(b, [b: $0]) == .off } })
         check("name only at the start", Wake.strip("Hey Purge, open it") == "open it" && Wake.strip("Perch") == "" && Wake.strip("I like Perch") == nil && Wake.strip("Purchase it") == nil)
         check("stop and goodbye", Wake.isStop("Perch, stop!") && !Wake.isStop("stop after the third") && Wake.isGoodbye("Stop listening, Perch.") && Wake.isGoodbye("Stop. Stop listening.") && Wake.isGoodbye("That’s all.") && !Wake.isGoodbye("That's all wrong"))
         let greetEl = Int(look.split(separator: "\n").first { $0.contains("\"Greet\"") }!.split(separator: " ")[0])!
@@ -143,6 +151,14 @@ enum SelfTest {
         let viaMcp = rpc("tools/call", ["name": "look", "arguments": ["find": "greet"]])
         check("mcp look, signed peer accepted", viaMcp["isError"] as? Bool == false, "\(viaMcp)")
 
+        // Live mode is for the panel's own Claude Code only, which also passes the id of the call.
+        var taken: [String] = []; srv.live = { t, id, _ in taken.append(t + " " + (id ?? "no id")); return nil }
+        _ = rpc("tools/call", ["name": "look", "arguments": ["find": "greet"], "_meta": ["claudecode/toolUseId": "t9"]]); check("live mode is not for other Claudes", taken.isEmpty, "\(taken)")
+        srv.trusted = { _ in true }; let p2 = Process(), i2 = Pipe(), o2 = Pipe()
+        p2.executableURL = p.executableURL; p2.arguments = p.arguments; p2.standardInput = i2; p2.standardOutput = o2; try? p2.run()
+        i2.fileHandleForWriting.write(json(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "look", "arguments": ["find": "greet"], "_meta": ["claudecode/toolUseId": "t9"]]]) + Data([10]))
+        _ = LineReader(o2.fileHandleForReading.fileDescriptor).next(); check("the panel's own is offered to it, with its id", taken == ["look t9"], "\(taken)"); p2.terminate(); srv.live = nil
+
         if part == "bench" {
         // Timing. In-process, so this measures our own work; a real app adds its reply time.
         func time(_ label: String, _ n: Int, _ f: () -> Void) {
@@ -154,7 +170,7 @@ enum SelfTest {
         var stepMs: [Double] = []
         for (say, what) in [("Scroll down, please.", "scroll"), ("Zoom in", "shortcut")] {
             stepMs = []
-            time("instant \(what): text to result on screen", 30) { if let c = Instant.match(say, browser: true) { let t = nowMs(), o = e.run("act", ["steps": c.steps]).0; _ = t; stepMs.append(o.stepMs) } }
+            time("instant \(what): text to result on screen", 30) { if let c = Instant.match(say, browser: true) { let t = nowMs(), o = e.drive(["steps": c.steps]).0; _ = t; stepMs.append(o.stepMs) } }
             stepMs.sort(); print(String(format: "      of which the step itself: median %.1f ms", stepMs[stepMs.count / 2]))
         }
         time("instant: recognising a phrase", 200) { _ = Instant.match("Peux-tu descendre un peu, s'il te plaît ?", browser: true) }
@@ -165,7 +181,7 @@ enum SelfTest {
         let bird = main { () -> Feather in let f = Feather(); f.unseen = true; f.screens = { [CGRect(x: -5000, y: -5000, width: 9000, height: 9000)] }; return f }
         e.cue = { c in DispatchQueue.main.async { bird.take(c, busy: true) } }
         time("the same act, with the feather", 30) { k += 1; _ = act("[{\"do\":\"set\",\"text\":\"Full name\",\"value\":\"n\(k)\"},{\"do\":\"click\",\"text\":\"Greet\"}]") }
-        time("instant shortcut, with the feather", 30) { if let c = Instant.match("Zoom in", browser: true) { _ = e.run("act", ["steps": c.steps]) } }
+        time("instant shortcut, with the feather", 30) { if let c = Instant.match("Zoom in", browser: true) { _ = e.drive(["steps": c.steps]) } }
         }
         p.terminate(); try? FileManager.default.removeItem(atPath: (sock as NSString).deletingLastPathComponent)
         }
