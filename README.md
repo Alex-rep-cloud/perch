@@ -75,3 +75,6 @@ In a browser with full access, Perch reads, scrolls, follows links, uses the nav
 - `~/Library/Application Support/Perch/config.json` (optional, for the panel; restart Perch after a change): `{"model": "claude-opus-5-6", "effort": "low", "panel": "subscription", "voice": "en-GB", "lastVoice": "en-GB", "wake": "on", "feather": "on", "live": "off"}`. With `"panel": "api"` it uses an API key instead, billed separately. It never switches by itself.
 - `./build.sh` builds and signs. `./test.sh` runs the self-tests against Perch's own window; no permissions needed. `open -n --stdout out.txt Perch.app --args selftest web` (or `site`, for the claude.ai rules) checks dialogs, keys and scrolling on a small page of its own, shown for a few seconds. `perch selftest voice en-GB clip.aiff "expected words"` checks speech recognition on a recording. `perch selftest early` checks live mode without a window, `selftest follow` with one; a part with `+`, such as `selftest claude+`, runs the usual checks through live mode, and `selftest timing off` or `on` measures six requests to real Claude. `perch selftest live` tries real Claude on the test window and uses a little of your plan's limit.
 - Everyone uses their own access to Claude: an API key, or Claude Code with their own sign-in. See [BUILD.md](BUILD.md#4-connect-claude).
+
+## License
+[MIT](LICENSE)
