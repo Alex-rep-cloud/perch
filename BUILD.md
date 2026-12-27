@@ -16,7 +16,7 @@ cd perch
 ./build.sh
 ```
 
-This makes `Perch.app` in the same folder.
+This makes `Perch.app` in the same folder. It can take a few minutes. The compiler prints some warnings on the way; the build worked if the last line starts with `built Perch.app`.
 
 ## 2. Signing
 
