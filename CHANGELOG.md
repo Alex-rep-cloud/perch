@@ -2,6 +2,14 @@
 
 Each version has its own link to the code, and a list of exactly what changed.
 
+## 0.8.0 (28 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/8471cef160f70eb5783512b164c571508a44d3bc) · [Changes since 0.7.1](https://github.com/Alex-rep-cloud/perch/compare/bccbcd39be587bfc45332deb5c8ef7c913a76244...8471cef160f70eb5783512b164c571508a44d3bc)
+
+- Fewer questions: for what you ask in its own panel, Perch now asks only before paying, passwords and sign-ins, connecting, sending or publishing, calling or joining a meeting, downloading or installing, and deleting. Everything else just happens, including most dragging, saving and quitting.
+- It also asks before it sends from a message box or a button without a label. It goes by words and places, so an unusual one can still get past it. See [the limits](README.md#limits-enforced-in-sourcespolicyswift).
+- Takes area screenshots with the macOS shortcut (⌘⇧4) when you ask for that, also when they go to the clipboard.
+
 ## 0.7.1 (28 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/bccbcd39be587bfc45332deb5c8ef7c913a76244) · [Changes since 0.7.0](https://github.com/Alex-rep-cloud/perch/compare/62348444f4f8e06aa11a622c757f0c354ddfd4e6...bccbcd39be587bfc45332deb5c8ef7c913a76244)
