@@ -114,6 +114,29 @@ enum Policy {
     }
     /// A button that sends what is written in its window.
     static func sends(_ label: String) -> Bool { label.range(of: "\\b(send|reply|post|publish|submit|envoyer|répondre|publier|soumettre)\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+    /// The real mouse reaches whatever lies under it, so both ends of a drag need an app with full access.
+    static func drags(_ t: Tier) -> Bool { t == .full }
+    /// Whether the person asks for a screenshot to be saved. Only their own words are ever asked about. "What's in this screenshot?" is not one.
+    static func wantsShot(_ said: String) -> Bool {
+        Instant.fold(said).split(whereSeparator: { ".!?;\n…".contains($0) }).contains { part in
+            let s = String(part)
+            return hit(noShot, s) == nil && hit(shotWords, s) != nil
+        }
+    }
+    /// How many files that comes to: one for each time they ask, more when they speak of more.
+    static func shots(_ said: [String]) -> Int { let of = said.filter(wantsShot); return of.contains { hit(many, Instant.fold($0)) != nil } ? 20 : of.count }
+    private static let many = try! NSRegularExpression(pattern: "\\b(?:both|each|every|all|several|two|three|four|five|six|[2-9]|screen ?shots|pictures|photos|images|(?:screen )?captures|les deux|chaque|tous|toutes|plusieurs|deux|trois|quatre|cinq)\\b", options: .caseInsensitive)
+    private static let noShot = try! NSRegularExpression(pattern: "\\b(?:don't|do not|never|no more|without)\\b|\\bn(?:e |')(?:\\w+ ){0,3}(?:pas|plus|jamais)\\b|\\b(?:prends|fais|capture) (?:pas|plus)\\b|\\bfais (?:moi )?voir\\b|^(?:how|why|when|comment|pourquoi|quand)\\b", options: .caseInsensitive)
+    private static let shotWords: NSRegularExpression = {
+        let noun = "(?:screen ?shots?|screen ?(?:captures?|grabs?)|snapshots?|captures?|copies? d'ecran)\\b"
+        return try! NSRegularExpression(pattern:
+            "\\b(?:take|grab|snap|prends?|prendre|prenez|fais|faire|faites)\\b(?: [^ ]+){0,6}? \(noun)|"
+            + "\\b(?:make|get|do|want|need|give me|save|enregistrer?|enregistrez|sauvegarder?|sauvegardez|veux|voudrais)(?: me)? (?:an?|another|one|une?)(?: \\w+){0,2}? \(noun)|\\b(?:another|one more|encore une|une autre) \(noun)|"
+            + "\\b(?:take|save|prends?|prendre|prenez|enregistrer?|sauvegarder?) (?:(?:an?|une|the|la|this|cette) |l')?(?:picture|photo|image) (?:of|de|du|des)\\b|"
+            + "\\b(?:get|make|give|want|need|have|like|veux|voudrais|donne|fais)(?:[ -](?:me|moi))? (?:an?|another|une?|une autre) (?:\\w+ ){0,2}?(?:picture|photo|image|png) (?:of|de|du|des|d')|"
+            + "\\b(?:save|enregistrer?|enregistrez|sauvegarder?|sauvegardez)(?: [^ ]+){0,6}? (?:pictures?|photos?|images?|png)\\b|\\b(?:get|make|give|take|want|need|prends?|fais)(?:[ -](?:me|moi))? (?:[^ ]+ ){0,3}?(?:pictures|photos|images) (?:of|de|du|des)\\b|\\b(?:prends?|prendre|prenez)(?: [^ ]+){1,6}? en photo\\b|"
+            + "(?:^|\\b(?:please|now|and|then|just|you|to|et|puis|peux tu|tu peux|s'il te plait|perch) )(?:screen ?shot|capturer?|capturez|snap) (?:l'|(?:the|this|that|only|just|my|part|an?|it|of|top|bottom|left|right|le|la|les|ce|cet|cette|juste|seulement|ca|une?|en haut|en bas)\\b)", options: .caseInsensitive)
+    }()
     static func isRecipient(_ label: String) -> Bool { label.range(of: "^\\s*(to|recipients?|à|destinataires?)\\s*:?\\s*$", options: [.regularExpression, .caseInsensitive]) != nil }
     static func isMessaging(_ bundle: String) -> Bool { messaging.contains(where: bundle.lowercased().hasPrefix) }
 }

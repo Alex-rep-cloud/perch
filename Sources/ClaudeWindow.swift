@@ -9,7 +9,7 @@ struct ClaudeWindow {
     }
     enum Place: Equatable { case opens, box, send, no(String) }
     static let bundle = "com.anthropic.claudefordesktop"
-    static let boxLabel = "Write your prompt to Claude", replyLabel = "Write your reply to Claude", sendLabel = "Send message"
+    static let boxLabel = "Write your prompt to Claude", replyLabel = "Write your reply to Claude", sendLabel = "Send message", shortSend = "Send"
 
     private(set) var items: [Item] = [], whole = true, title = ""
     /// claude.ai in a browser rather than the app: the page may be built differently, so less is taken for granted and less is known.
@@ -152,21 +152,27 @@ struct ClaudeWindow {
         return .no("Perch cannot tell for sure what that does")
     }
 
+    /// Whether a button stands in the row of buttons that ends a message box.
+    private func ends(_ s: Int) -> Int? { up(s).first { items[$0].classes.contains("cds-composer-trailing") } }
     /// The button that sends this message box, when it is that beyond doubt. A permission request can have a "Send" of its own,
     /// so it must be the only one in that chat, next to the box, with nothing unknown around the two.
+    /// Plain "Send" is also on cards that send an email or an answer, so that word counts for nothing: its place does, in the row of this very box.
     func sending(_ b: Int) -> Result<Int, Fail> {
         func no(_ s: String) -> Result<Int, Fail> { .failure(Fail("Nothing was sent: " + s + ". Do not try another way; ask the user to send it.", refused: true)) }
         if let w = waiting { return no(w) }
         let p = pane, aside = inRegion(b)
-        guard let s = only({ items[$0].role == "AXButton" && items[$0].label == Self.sendLabel && under($0, p) && inRegion($0) == aside }) else { return no("there is no send button Perch knows for sure") }
+        guard let s = only({ items[$0].role == "AXButton" && (items[$0].label == Self.sendLabel || (items[$0].label == Self.shortSend && ends($0) != nil)) && under($0, p) && inRegion($0) == aside }) else { return no("there is no send button Perch knows for sure") }
         let mine = up(b)
         guard let card = up(s).first(where: { mine.contains($0) }), card == p ? web : card != beside && under(card, p) else { return no("the send button does not belong to the message box") }
+        if items[s].label == Self.shortSend {
+            guard let row = ends(s), items[row].parent == card, items.indices.filter({ ["AXTextArea", "AXTextField", "AXComboBox"].contains(items[$0].role) && under($0, card) }) == [b] else { return no("the send button does not belong to the message box") }
+        }
         let f = items[b].frame, c = CGPoint(x: items[s].frame.midX, y: items[s].frame.midY)
         guard c.x > f.minX, c.y > f.minY - 10, c.y < f.maxY + 80 else { return no("the send button is not next to the message box") }
-        let known = [Self.sendLabel, "Dictate", "Talk to Claude", "Stop response", "Add"]
+        let known = ["Dictate", "Talk to Claude", "Stop response", "Add"]
         // Safari leaves out groups that only do layout. Then what is close by counts as being with the message.
         let near = f.insetBy(dx: -80, dy: -120)
-        if items.indices.contains(where: { $0 != b && under($0, card) && (card != p || near.intersects(items[$0].frame)) && ["AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXTextField", "AXTextArea", "AXComboBox"].contains(items[$0].role) && !known.contains(items[$0].label) }) {
+        if items.indices.contains(where: { $0 != b && $0 != s && under($0, card) && (card != p || near.intersects(items[$0].frame)) && ["AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXTextField", "AXTextArea", "AXComboBox"].contains(items[$0].role) && !known.contains(items[$0].label) }) {
             return no("something Perch does not know, perhaps an attachment, is with the message")
         }
         return .success(s)

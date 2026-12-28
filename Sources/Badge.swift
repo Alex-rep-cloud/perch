@@ -42,6 +42,13 @@ final class Badge: NSObject {
     private static let camera = symbol("camera.fill")
     func picture(of app: String) { cameraUntil = CACurrentMediaTime() + 2.5; tell("Took a picture of \(app)", for: 2.5); tick(CACurrentMediaTime()) }
     var cameraShows: Bool { mood != .hidden && CACurrentMediaTime() < cameraUntil }
+    /// The mouse is Perch's: a hand on the icon for as long as it lasts.
+    private static let hand = symbol("hand.draw.fill")
+    private(set) var handShows = false
+    func mouse(_ on: Bool) {
+        if on == handShows { return }
+        handShows = on; if on { tell("Using the mouse. Move it to take over.", for: 6) }; tick(CACurrentMediaTime())
+    }
     var over = false { didSet { tick(CACurrentMediaTime()) } }
     private let halt = CALayer(), haltMark = CALayer()
     private let disc = CALayer(), ring = CAShapeLayer(), bird = CALayer(), dots = (0..<3).map { _ in CALayer() }, mark = CATextLayer(), markBack = CALayer()
@@ -280,9 +287,9 @@ final class Badge: NSObject {
         let sign: String? = mood == .asking ? "?" : mood == .done ? "✓" : mood == .failed ? "!" : nil
         if voiceSign != nil && now > signUntil { voiceSign = nil }
         let voice = mood == .asking ? nil : voiceSign, gray = CGColor(gray: 0.72, alpha: 1)
-        let cam = voice == nil && mood != .asking && now < cameraUntil
+        let hand = voice == nil && mood != .asking && handShows, cam = hand || (voice == nil && mood != .asking && now < cameraUntil)
         markBack.isHidden = sign == nil && voice == nil && !cam; markBack.backgroundColor = voice == false ? gray : Self.color(voice == true ? .done : mood); mark.string = voice == nil && !cam ? sign ?? "" : ""
-        mic.isHidden = voice == nil && !cam; mic.contents = cam ? Self.camera : voice.flatMap { Self.mics[$0] ?? nil }
+        mic.isHidden = voice == nil && !cam; mic.contents = hand ? Self.hand : cam ? Self.camera : voice.flatMap { Self.mics[$0] ?? nil }
         bird.opacity = mood == .idle && voice == false ? 0.45 : 1
         if mood == .idle, let voice { ring.opacity = 1; ring.strokeColor = voice ? Self.color(.done) : gray }
         halt.isHidden = !stopShows

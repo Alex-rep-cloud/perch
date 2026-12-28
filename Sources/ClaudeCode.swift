@@ -50,7 +50,7 @@ final class ClaudeCode: Assistant {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let p = Process(), i = Pipe(), o = Pipe()
         p.executableURL = URL(fileURLWithPath: bin); p.currentDirectoryURL = dir
-        let mcp = json(["mcpServers": ["perch": ["command": Bundle.main.executablePath!, "args": ["mcp", "--socket", socket] + (live?.on == true ? ["--live"] : [])]]])
+        let mcp = json(["mcpServers": ["perch": ["command": Bundle.main.executablePath!, "args": ["mcp", "--socket", socket, "--panel"] + (live?.on == true ? ["--live"] : [])]]])
         p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
                        "--model", config.model, "--effort", config.effort, "--system-prompt", Tools.guide + Agent.panelNote + (live?.note ?? ""),
                        "--tools", "", "--strict-mcp-config", "--mcp-config", String(decoding: mcp, as: UTF8.self),

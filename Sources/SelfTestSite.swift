@@ -21,7 +21,7 @@ extension SelfTest {
         }
         let w = main { () -> NSWindow in
             fx.w.orderOut(nil); let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 1440, height: 820), styleMask: [.titled], backing: .buffered, defer: false)
-            w.isReleasedWhenClosed = false; w.title = "Some other title"; w.contentView = Holder(frame: NSRect(x: 0, y: 0, width: 1440, height: 790)); NSApp.windows.filter { $0 !== w }.forEach { $0.orderOut(nil) }; w.orderBack(nil); return w
+            w.isReleasedWhenClosed = false; w.alphaValue = 0; w.ignoresMouseEvents = true; w.title = "Some other title"; w.contentView = Holder(frame: NSRect(x: 0, y: 0, width: 1440, height: 790)); NSApp.windows.filter { $0 !== w }.forEach { $0.orderOut(nil) }; w.orderBack(nil); return w
         }
         let e = Engine(); e.onlyPid = getpid(); e.onlyPages = true
         var asked: [(q: String, lines: [String], message: String?)] = [], answer = false, during: (() -> Void)?
@@ -58,6 +58,14 @@ extension SelfTest {
         check("claude.ai: a button in a message is left alone", refuses(all(p, "Yes to that")))
         x = act(["do": "menu", "path": "Edit > Paste"]); check("claude.ai: no Edit menu", !x.1 && x.0.contains("claude.ai"), x.0)
 
+        // The short name, in the row of the box and elsewhere
+        do {
+            let p = fresh("https://claude.ai/chat/1"), short = Fake("AXButton", "Send", r(913, 747, 28, 28)), mail = Fake("AXButton", "Send", r(800, 560)), m = p.kids[1]
+            main { let c = m.kids.last!; c.kids = []; c.add(Fake("AXGroup", "", r(350, 747, 500, 28), [field])); c.add(Fake("AXGroup", "", c: ["cds-composer-trailing"], r(869, 747, 72, 28), [short])); m.add(Fake("AXGroup", "", r(300, 400, 650, 200), [Fake("AXTextArea", "Email body", value: "Dear Ada", r(310, 440, 600, 100)), mail]), at: 1); field.value = "Hi" }
+            check("claude.ai: “Send” on an email draft is left alone", refuses(mail))
+            let i = Int(e.run("look", ["find": "Send"]).0.text.split(separator: "\n").filter { $0.contains("\"Send\"") }.last?.split(separator: " ").first ?? "") ?? -1; answer = true; x = act(["do": "click", "id": i]); answer = false
+            check("claude.ai: “Send” in the row of the message box asks, then sends", x.1 && asked.count == 1 && asked[0].message == "Hi" && short.presses == 1 && mail.presses == 0, "\(asked) \(x.0)")
+        }
         // As Safari shows it: no group around the box and its button.
         func flat(_ extra: [Fake]) -> Fake { let p = fresh("https://claude.ai/chat/1"), m = p.kids[1]; main { m.kids.removeLast(); (extra + [field, send]).forEach { m.add($0) }; field.value = "Hi" }; return p }
         _ = flat([]); x = act(["do": "click", "id": id(send)]); check("claude.ai in Safari: sending asks", asked.count == 1 && asked[0].message == "Hi" && send.presses == 0, x.0)
@@ -146,6 +154,10 @@ extension SelfTest {
             if address.hasSuffix("#quiet") { ordinary() ; continue }
             let clicks = ["Deny", "Blue one", "Inner yes"].map { act(["do": "click", "text": $0, "role": "button"]) }
             if !claude { check("\(host): clicks as before", clicks.allSatisfy(\.1) && log().contains("clicked:Blue one"), "\(clicks.map(\.0))"); continue }
+            // Only the page counts here, whatever lies over its window.
+            let real = e.sense.panes; e.sense.panes = { real().filter { $0.pid == p.processIdentifier } }; e.mouse.send = { _ in check("\(host): the mouse stays still", false) }
+            e.sense.hit = { q in var x: AXUIElement?; AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(p.processIdentifier), Float(q.x), Float(q.y), &x); return x }; e.wished("Move that", new: true)
+            let pull = act(["do": "drag", "from": ["text": "Deny"], "to": ["text": "Blue one"]]); check("\(host): no dragging on the page", !pull.1 && asked.isEmpty && pull.0.contains("claude.ai"), pull.0)
             check("\(host): answers nothing, inner page included", clicks.allSatisfy { !$0.1 } && !log().contains("clicked"), "\(clicks.map(\.0)) \(log())")
         }
     }

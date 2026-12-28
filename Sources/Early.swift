@@ -81,7 +81,7 @@ final class Feed: Sequence, IteratorProtocol {
     static let most = 40
     static var patience = 15_000.0
     private let c = NSCondition()
-    private var steps: [[String: Any]] = [], given = 0, fine = 0, ended = false, cutFor: String?, beat = nowMs()
+    private var steps: [[String: Any]] = [], given = 0, fine = 0, ended = false, made = false, cutFor: String?, beat = nowMs()
     /// Said to be the last steps of the task, and whether nothing but waiting is known to come after the step just handed out.
     var last = false
     var newest: Bool { c.lock(); defer { c.unlock() }; return steps[given...].allSatisfy { Finish.idle.contains($0["do"] as? String ?? "") } }
@@ -105,7 +105,7 @@ final class Feed: Sequence, IteratorProtocol {
         c.lock(); defer { c.unlock() }
         guard all.count >= steps.count, !(ended && cutFor == nil && all.count > steps.count), zip(steps, all).allSatisfy({ json($0) == json($1) }) else { stop("the call changed while it was written"); return false }
         if cutFor == nil { if all.count > Self.most { stop("At most \(Self.most) steps per call") } else { steps = all } }
-        ended = true; c.broadcast(); return true
+        ended = true; made = true; c.broadcast(); return true
     }
 
     /// Waits for the next step. Nil at the end, or when nothing more may run; `problem` then says why.
@@ -115,8 +115,10 @@ final class Feed: Sequence, IteratorProtocol {
         while true {
             if cutFor == nil && halted() { cutFor = "stopped by the user" }
             if cutFor != nil { return nil }
-            if given < steps.count { given += 1; return steps[given - 1] }
-            if ended { return nil }
+            // The mouse waits until Claude has made the call, not only written it.
+            let wait = given < steps.count && !made && Engine.whole.contains(steps[given]["do"] as? String ?? "")
+            if given < steps.count && !wait { given += 1; return steps[given - 1] }
+            if ended && !wait { return nil }
             if nowMs() - beat > Self.patience { cutFor = "Claude stopped writing"; return nil }
             c.wait(until: Date() + 0.01)
         }

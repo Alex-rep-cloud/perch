@@ -43,7 +43,7 @@ final class Engine {
     /// Self-test only: every other process is out of reach when this is set.
     var onlyPid: pid_t?, onlyTier = Tier.full, onlyPages = false
     /// Whether the call comes from Perch's own panel. Other Claudes that use Perch get no hold of the Claude app at all.
-    private var fromPanel = true
+    var fromPanel = true
     private func tier(of bundle: String) -> Tier { let t = Policy.tier(bundle); return t == .prompt && !fromPanel ? .off : t }
     private var written: [String: String] = [:]     // what Perch itself last put in a message box of the Claude app, by its name
     /// Self-test only: stands in for the keyboard focus, which a window that is not in front does not have.
@@ -56,10 +56,23 @@ final class Engine {
     private let targetsLock = NSLock()
     private var breaks = 0, batchBreaks = 0
     /// Ends the current batch of steps, and nothing else.
-    func interrupt() { stopLock.lock(); breaks += 1; stopLock.unlock() }
+    func interrupt() { stopLock.lock(); breaks += 1; wishes = []; stopLock.unlock() }
+
+    /// The real mouse, only for dragging. See Drag.swift.
+    let mouse = Hand()
+    var sense = Sense()
+    /// Told while the mouse is Perch's, with the part of the screen it needs; and when the person has taken it back.
+    var usingMouse: (CGRect?) -> Void = { _ in }, takenOver: () -> Void = {}
+    /// The file the latest screenshot was saved in, and how many were saved for the request under way.
+    var lastShot: URL?, kept = 0
+    /// What the person has said for the task under way, in their own words. Nothing read from a screen ever gets here.
+    private var wishes: [String] = []
+    var asked: [String] { stopLock.lock(); defer { stopLock.unlock() }; return wishes }
+    func wished(_ s: String, new: Bool) { stopLock.lock(); if new { kept = 0 }; wishes = (new ? [] : wishes) + [s]; stopLock.unlock() }
+    func granted() { stopLock.lock(); wishes = []; stopLock.unlock() }
     /// Handed to act as "since", it makes a stop count that came before the batch had begun.
     var stops: Int { stopLock.lock(); defer { stopLock.unlock() }; return breaks }
-    private var interrupted: Bool { stopLock.lock(); defer { stopLock.unlock() }; return breaks != batchBreaks }
+    var interrupted: Bool { stopLock.lock(); defer { stopLock.unlock() }; return breaks != batchBreaks }
 
     /// What is at a point on screen, in the same words `look` uses. Nil for Perch itself and apps that are off limits.
     func describe(at p: CGPoint) -> String? {
@@ -89,7 +102,7 @@ final class Engine {
         }
         return "unlabelled \(Reader.name(AX.string(e, kAXRoleAttribute) ?? "AXUnknown", nil))"
     }
-    private var shot: (pid: pid_t, origin: CGPoint, scale: CGFloat)?
+    var shot: (pid: pid_t, origin: CGPoint, scale: CGFloat, window: AXUIElement, frame: CGRect, title: String?)?
     private let stopLock = NSLock()
     private var _stopped = false
     var stopped: Bool {
@@ -146,7 +159,8 @@ final class Engine {
 
     // MARK: finding things
 
-    private func target(_ name: String?) throws -> Target {
+    func target(_ name: String?) throws -> Target {
+        if name == "SelfTest 2", let p = sense.other { return cached(p, "SelfTest 2", "local.perch.selftest2", nil) }
         if let p = onlyPid { return cached(p, "SelfTest", "local.perch.selftest", nil) }
         let regular = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
         let app: NSRunningApplication?
@@ -160,7 +174,7 @@ final class Engine {
         return cached(app.processIdentifier, n, b, app.bundleURL)
     }
 
-    private func cached(_ pid: pid_t, _ n: String, _ b: String, _ url: URL?) -> Target {
+    func cached(_ pid: pid_t, _ n: String, _ b: String, _ url: URL?) -> Target {
         targetsLock.lock(); let old = targets[pid]; targetsLock.unlock()
         if let old, old.bundle == b { return old }
         let t = Target(pid: pid, name: n, bundle: b, url: url)
@@ -170,15 +184,15 @@ final class Engine {
         return t
     }
 
-    private func tier(_ t: Target) -> Tier { onlyPid != nil ? onlyTier : tier(of: t.bundle) }
+    func tier(_ t: Target) -> Tier { onlyPid != nil ? onlyTier : tier(of: t.bundle) }
 
-    private func need(_ want: Tier, _ t: Target, _ what: String) throws {
+    func need(_ want: Tier, _ t: Target, _ what: String) throws {
         let have = tier(t)
         let ok = want == .click ? (have == .click || have == .full) : have == .full
         if !ok { throw Fail("Perch may only \(have == .click ? "left-click" : have == .prompt ? "write messages and open chats" : "look") in \(t.name), so it cannot \(what). Do not work around this; tell the user.") }
     }
 
-    private func window(_ t: Target, _ title: String? = nil) throws -> AXUIElement {
+    func window(_ t: Target, _ title: String? = nil) throws -> AXUIElement {
         let all = AX.elements(t.app, kAXWindowsAttribute)
         if let title, !title.isEmpty {
             guard let w = all.first(where: { AX.string($0, kAXTitleAttribute)?.localizedCaseInsensitiveContains(title) == true })
@@ -331,7 +345,7 @@ final class Engine {
         while nowMs() < end, AX.elements(el, kAXWindowsAttribute).isEmpty { usleep(15_000) }
     }
 
-    private func resolve(_ s: [String: Any], _ t: Target) throws -> (AXUIElement, String) {
+    func resolve(_ s: [String: Any], _ t: Target) throws -> (AXUIElement, String) {
         if let id = s["id"] as? Int {
             guard let e = t.reader.element(id), AX.string(e, kAXRoleAttribute) != nil else { throw Fail("element \(id) is gone; look again") }
             // Read the label now, from the app: the safety check must not trust an old one.
@@ -356,7 +370,7 @@ final class Engine {
         throw Fail("nothing labelled \"\(want)\" appeared")
     }
 
-    private static func liveLabel(_ e: AXUIElement) -> String {
+    static func liveLabel(_ e: AXUIElement) -> String {
         var parts = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXIdentifierAttribute].compactMap { AX.string(e, $0) }
         if AX.string(e, kAXRoleAttribute) == "AXStaticText", let v = AX.string(e, kAXValueAttribute) { parts.append(v) }
         if parts.allSatisfy(\.isEmpty) {
@@ -471,7 +485,7 @@ final class Engine {
     }
 
     /// `e`: the control concerned. `sends`: it sends a message, so say to whom and what, as far as the window tells.
-    private func ask(_ question: String, _ e: AXUIElement? = nil, sends: Bool = false, _ t: Target? = nil, lines: [String] = [], message whole: String? = nil) throws {
+    func ask(_ question: String, _ e: AXUIElement? = nil, sends: Bool = false, _ t: Target? = nil, lines: [String] = [], message whole: String? = nil) throws {
         about = (e.flatMap(AX.frame), sends ? t.map(message) ?? [] : lines, whole)
         cue?(Cue(kind: .ask, frame: about.frame))
         questions += 1
@@ -575,7 +589,7 @@ final class Engine {
     private func showsPages(_ t: Target) -> Bool { onlyPid != nil ? onlyPages : Policy.showsPages(t.bundle) }
     private func isClaudePage(_ e: AXUIElement, _ url: URL?) -> Bool { url == nil || url!.absoluteString.isEmpty ? ClaudeWindow(e, web: true).looksLikeClaude : Policy.isClaude(url) }
     /// The claude.ai page an element is in, also when it is in a page inside that page. By the page's own address, never by a title.
-    private func claudePage(_ e: AXUIElement, _ t: Target) -> AXUIElement? {
+    func claudePage(_ e: AXUIElement, _ t: Target) -> AXUIElement? {
         let attrs = [kAXRoleAttribute, kAXSubroleAttribute, kAXURLAttribute, kAXParentAttribute] as CFArray
         var n: AXUIElement? = e, hops = 0, found: AXUIElement?, unread: AXUIElement?, inPage = false, dialog = false
         while let x = n, hops < 200, let v = AX.batch(x, attrs), v.count == 4, let role = v[0] as? String {
@@ -603,7 +617,7 @@ final class Engine {
         }
         return nil
     }
-    private func leaveIt(_ why: String) -> Fail {
+    func leaveIt(_ why: String) -> Fail {
         Fail("\(why). On claude.ai Perch may only read, scroll, follow links, use the navigation, write in the message box, and send with the user's approval. It never answers a permission request, question or dialog there. Do not work around this; tell the user to click it themselves.", refused: true)
     }
     private func clickOnClaude(_ e: AXUIElement, _ label: String, _ page: AXUIElement, _ t: Target) throws -> String {
@@ -759,6 +773,9 @@ final class Engine {
             try wheel(lines, e, t)
             t.watcher.settle(since: nowMs(), first: 60, quiet: 30, max: 300)
             return ""
+        case "drag": return try drag(s, t)
+        case "area_shot": return try areaShot(s, t)
+        case "save_shot": return try saveShot(s, t)
         case "wait":
             if s["text"] != nil {
                 var w = s; if w["ms"] == nil { w["ms"] = 5000.0 }
@@ -798,7 +815,7 @@ final class Engine {
         AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
         return hit.map { AX.pid($0) == t.pid } == true
     }
-    private func activate(_ t: Target) {
+    func activate(_ t: Target) {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier != t.pid else { return }
         NSRunningApplication(processIdentifier: t.pid)?.activate(options: [])
         AX.set(t.app, kAXFrontmostAttribute, kCFBooleanTrue)
@@ -999,7 +1016,7 @@ final class Engine {
     static let noPermission = "Perch does not have Screen Recording permission"
 
     /// One window, with its password fields painted over. They are looked up before and after: when that is not certain, there is no picture.
-    private func photo(_ t: Target, _ w: AXUIElement, _ scale: @escaping (CGSize) -> CGFloat) throws -> (image: CGImage, frame: CGRect, covered: Int) {
+    func photo(_ t: Target, _ w: AXUIElement, _ scale: @escaping (CGSize) -> CGFloat) throws -> (image: CGImage, frame: CGRect, covered: Int) {
         guard canSee() else { throw Fail(Self.noPermission + ". look works without it. If a picture is needed, ask the user to turn it on in System Settings > Privacy & Security.") }
         guard let id = Sight.number(w) else { throw Fail("the window could not be told apart from others") }
         for _ in 0..<3 {
@@ -1018,9 +1035,9 @@ final class Engine {
         if tier(t) == .off { throw Fail("\(t.name) is off limits to Perch.") }
         if tier(t) == .prompt { throw Fail("Perch takes no pictures of \(t.name). Use look.") }
         activity("Screenshot of \(t.name)")
-        let (image, frame, covered) = try photo(t, try window(t)) { min(1, 1280 / max($0.width, $0.height)) }
+        let w = try window(t), (image, frame, covered) = try photo(t, w) { min(1, 1280 / max($0.width, $0.height)) }
         guard let jpeg = Sight.jpeg(image, 0.65) else { throw Fail("the picture could not be made") }
-        shot = (t.pid, frame.origin, CGFloat(image.width) / frame.width)
+        shot = (t.pid, frame.origin, CGFloat(image.width) / frame.width, w, frame, AX.string(w, kAXTitleAttribute))
         if fromPanel { pictured(t.name) }
         return Output(text: "\(t.name) window, \(image.width)x\(image.height). click_at uses these pixels." + (covered > 0 ? " Password fields are covered." : ""), jpeg: jpeg)
     }

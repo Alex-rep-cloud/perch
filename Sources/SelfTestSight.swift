@@ -123,6 +123,17 @@ extension SelfTest {
         let fields = first.seen!.snap.nodes.filter { ["AXTextField", "AXSecureTextField"].contains($0.role) }.compactMap { n in AX.frame(n.el).map { (n, $0) } }
         for (n, f) in fields { let c = pixel(i, win, CGPoint(x: f.midX, y: f.midY)), want = !n.line.contains("visible words"); check("\(want ? "covered" : "not covered"): \(n.line.replacingOccurrences(of: "hunter3", with: "…"))", gray(c) == want, "\(c)") }
         check("all three fields were looked at", fields.count == 3)
+        // Part of it, saved: into a temporary folder
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("perch-picture-\(getpid())"); try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: folder) }
+        let home = Engine.saveTo; Engine.saveTo = { folder }; defer { Engine.saveTo = home }
+        let q = e.run("shot", [:]).0, per = Double(q.jpeg.flatMap { NSBitmapImageRep(data: $0)?.pixelsWide } ?? 0) / Double(win.width), sharp = Engine.sharpness(win), t0 = nowMs()
+        e.wished("Save a picture of the chart", new: true); let (o, ok) = e.run("act", ["steps": [["do": "save_shot", "x": 0, "y": 0, "width": 400 * per, "height": Double(win.height) * per]]])
+        print(String(format: "time  saving part of a window: %.0f ms, %.0f pixels a point", nowMs() - t0, sharp))
+        if ok, let u = e.lastShot, let i = NSBitmapImageRep(data: (try? Data(contentsOf: u)) ?? Data())?.cgImage {
+            check("a real part saved, at the display's sharpness", abs(CGFloat(i.width) - 400 * sharp) <= 2 && abs(CGFloat(i.height) - win.height * sharp) <= 2, "\(i.width)x\(i.height) of \(win)")
+            let part = CGRect(x: win.minX, y: win.minY, width: 400, height: win.height); let secret = fields.first { !$0.0.line.contains("visible words") && $0.1.maxX < part.maxX }
+            check("with the password field in it covered", secret.map { gray(pixel(i, part, CGPoint(x: $0.1.midX, y: $0.1.midY))) } == true)
+        } else { check("a real part saved, at the display's sharpness", false, o.text) }
         // Something of Perch's lies over it, and the pointer is somewhere else.
         let over = DispatchQueue.main.sync { () -> NSPanel in let b = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 500, height: 400), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false); b.level = .statusBar; b.backgroundColor = .red; b.orderFrontRegardless(); return b }
         usleep(300_000); let mid = CGPoint(x: win.midX, y: win.midY), under = e.see(nil, at: mid), k = under.jpeg.flatMap { NSBitmapImageRep(data: $0)?.cgImage }

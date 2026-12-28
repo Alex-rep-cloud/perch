@@ -40,7 +40,8 @@ A feather appears in the menu bar. Perch has no Dock icon.
 |---|---|---|
 | Accessibility | Reading and using your apps | Always. macOS asks at the first start; turn on Perch in System Settings > Privacy & Security > Accessibility. |
 | Microphone | Voice | macOS asks the first time Perch listens. To type only, choose Perch menu > Voice > Off. |
-| Screen Recording | Questions about how something looks | Optional. Turn it on from the Perch menu, then reopen Perch. Without it, Perch answers from the text. |
+| Screen Recording | Questions about how something looks | Optional. Turn it on from the Perch menu, then reopen Perch. Without it, Perch answers from the text and cannot save pictures. |
+| Desktop folder | Saving a picture of part of a window | macOS may ask the first time Perch saves one. |
 
 Accessibility lets Perch act in your apps, so read [the limits](README.md#limits-enforced-in-sourcespolicyswift) first.
 

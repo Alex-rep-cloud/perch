@@ -9,8 +9,10 @@ enum SelfTest {
         count += 1; if !ok { failures += 1 }
     }
 
+    /// Stays where it is put, beyond the edge of the screen. macOS would pull an ordinary window back into view.
+    final class Far: NSWindow { override func constrainFrameRect(_ r: NSRect, to _: NSScreen?) -> NSRect { r } }
     final class Fixture: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 700, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = Far(contentRect: NSRect(x: -4000, y: -4000, width: 700, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         let name = NSTextField(), pass = NSSecureTextField(), notes = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80)), result = NSTextField(labelWithString: "idle")
         var sent = 0
         override init() {
@@ -26,6 +28,7 @@ enum SelfTest {
             button("Later", #selector(later), NSRect(x: 110, y: 520, width: 90, height: 30))
             button("Send", #selector(send), NSRect(x: 210, y: 520, width: 90, height: 30))
             put(notes, NSRect(x: 310, y: 470, width: 300, height: 80))
+            if #available(macOS 15, *) { notes.writingToolsBehavior = .none }        // its button comes and goes as a window of its own, at its own time
             let t = NSTableView(), c = NSTableColumn(identifier: .init("c")); c.width = 600; t.addTableColumn(c); t.dataSource = self; t.delegate = self
             let s = NSScrollView(); s.documentView = t; put(s, NSRect(x: 10, y: 10, width: 680, height: 440)); t.reloadData()
             w.orderBack(nil)
@@ -56,6 +59,10 @@ enum SelfTest {
         if part == "page" { page() }
         if part == "claudepage" { claudePage(CommandLine.arguments[3]) }
         if part == "sightpage" { sightPage() }
+        if part == "dragpage" { dragPage() }
+        if part == "dragcrash" { dragCrash() }
+        if part == "quietly" { quietly() }
+        if part == "letgo" { Hand.marker = heldFile; try? Data("\(Hand().place().x) \(Hand().place().y)".utf8).write(to: heldFile); print("let go: \(Hand.recover())"); usleep(200_000); print("still down: \(CGEventSource.buttonState(.combinedSessionState, button: .left))"); exit(0) }
         if part == "early" { early() }
         if part == "finish" { finish() }
         if part == "finishcode" { finishCode() }
@@ -65,7 +72,7 @@ enum SelfTest {
             print("NOT RUN  \(part): the screen is locked. Perch refuses while locked: \(!ok && o.text.contains("locked") ? "ok" : "FAIL")"); exit(4)
         }
         AX.onMain = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing", "trying"].contains(part) ? 160 : ["picture", "web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing", "trying"].contains(part) ? 160 : part.hasPrefix("drag") ? 150 : ["picture", "web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let fx = Fixture()
@@ -101,6 +108,9 @@ enum SelfTest {
         if part == "box" { box(fx) }
         if part == "web" { web() }
         if part == "sight" { sight(fx) }
+        if part == "drag" { drag(fx) }
+        if part == "keep" { keep(fx) }
+        if part == "dragging" { dragging() }
         if part == "picture" { picture() }
         if part == "seeing" { seeing() }
         if part == "ui" {

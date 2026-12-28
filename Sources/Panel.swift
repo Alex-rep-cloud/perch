@@ -46,6 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         badge.clicked = { [weak self] in self?.openBox(keep: true) }
         badge.halted = { [weak self] in self?.halt() }
         engine.pictured = { [weak self] app in DispatchQueue.main.async { self?.badge.picture(of: app) } }
+        Hand.marker = Policy.dir.appendingPathComponent("mouse-held"); if Hand.recover() { NSLog("Perch: let go of a mouse button that an interrupted drag had left down") }
+        setUpMouse(); letGoOnQuit()
         showFeather()
         engine.activity = { [weak self] s in DispatchQueue.main.async { self?.status.button?.title = s.map { " " + $0 } ?? "" } }
         server = Server(engine: engine, path: Server.defaultPath) { [weak self] who in
@@ -60,6 +62,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             trustTimer = .scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in if AXIsProcessTrusted() { t.invalidate(); self?.buildMenu() } }
         }
     }
+
+    // The mouse, while a drag has it.
+    private var handArea: CGRect?, took = false, signals: [DispatchSourceSignal] = []
+    private func setUpMouse() {
+        engine.usingMouse = { [weak self] way in DispatchQueue.main.async {
+            guard let self else { return }
+            self.handArea = way.map { Spot.flip($0, top: NSScreen.screens.first?.frame.height ?? 0) }; self.badge.mouse(way != nil); self.keepClear()
+            // The hand on the icon says enough, and the feather must not be in a picture.
+            if way != nil, self.feather.state != .hidden { self.feather.hide() }
+        } }
+        // Same as Stop: Claude is told, and nothing goes on until the person says what next.
+        engine.takenOver = { [weak self] in DispatchQueue.main.async { guard let self else { return }; self.took = true; self.halt(); self.badge.tell("The mouse is yours. What next?") } }
+    }
+    /// No button stays down when Perch goes, also when it is told to by a signal.
+    private func letGoOnQuit() {
+        for s in [SIGTERM, SIGINT, SIGHUP] {
+            signal(s) { _ in }           // not ignored: programs started from here would inherit that
+            let d = DispatchSource.makeSignalSource(signal: s, queue: .global(qos: .userInteractive))
+            d.setEventHandler { [engine] in engine.mouse.letGo(); signal(s, SIG_DFL); kill(getpid(), s) }; d.resume(); signals.append(d)
+        }
+    }
+    func applicationWillTerminate(_: Notification) { engine.mouse.letGo() }
+    /// The button under the answer: the latest area screenshot, shown in Finder.
+    @objc private func showShot() { if let u = engine.lastShot { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
 
     // MARK: menu
 
@@ -122,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     /// The icon stays off the control in use and off any question. An area as large as a page does not count as a control.
     private func keepClear() {
         let tall = (NSScreen.main?.frame.height ?? 900) / 3
-        badge.avoid = (control.map { $0.height < tall ? [$0] : [] } ?? []) + open.map(\.0.frame)
+        badge.avoid = (control.map { $0.height < tall ? [$0] : [] } ?? []) + open.map(\.0.frame) + [handArea].compactMap { $0 }
     }
     /// What the icon shows, and whether it is there at all.
     private func mood() {
@@ -306,6 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 picture(NSSize(width: 400, height: 260), "picture-\(tone).png") { g in
                     back.setFill(); NSRect(x: 0, y: 0, width: 400, height: 260).fill()
                     icon(g, NSPoint(x: 330, y: 190), .thinking) { $0.picture(of: "Safari") }
+                    icon(g, NSPoint(x: 330, y: 135), .working) { $0.mouse(true) }
                     icon(g, NSPoint(x: 330, y: 50), .done) { $0.say("The page is a harvest report for the garden club. I can’t tell the colours of the chart from its text.", offer: ("Perch can’t take pictures yet: Screen Recording is off.", "Open System Settings…", {})) }
                 }
                 let moods: [(String, Badge.Mood)] = [("listening", .listening), ("thinking", .thinking), ("working", .working), ("needs you", .asking), ("done", .done), ("failed", .failed)]
@@ -341,6 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         Self.testing = true; engine.onlyPid = getpid(); buildPanel(); agent = a; badge.unseen = true; feather.unseen = true
         badge.clicked = { [weak self] in self?.openBox(keep: true) }; badge.halted = { [weak self] in self?.halt() }
         engine.cue = { [weak self] c in DispatchQueue.main.async { self?.cued(c) } }
+        setUpMouse()
     }
     var parts: (engine: Engine, badge: Badge, box: NSPanel, questions: Int) { (engine, badge, panel, open.count) }
     func speak(_ t: String) { heard(.sentence(t), nowMs()) }
@@ -673,7 +701,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func tell(_ text: String, _ sight: Sight? = nil) {
-        if task == nil { setLive() }
+        if task == nil { setLive(); took = false; engine.lastShot = nil }
+        engine.wished(text, new: task == nil)
         let shown = talking ? pointer.collect(sentence: sentenceAt) : (nil, false)
         // The screen again only when it is a different window or the person changed something in it.
         let head = (screen ?? "").split(separator: "\n").first.map { $0.split(separator: "[").first.map(String.init) ?? "" } ?? ""
@@ -710,7 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         }
     }
     private func finished(_ problem: String?) {
-        task = nil; control = nil; acting = false; asking = false; lastHeard = nowMs(); stale = true
+        task = nil; control = nil; acting = false; asking = false; lastHeard = nowMs(); stale = true; engine.granted()
         let halted = problem?.hasPrefix("Stopped") == true
         note(problem ?? (talking ? "Done  ·  still listening" : "Done  ·  esc to close"))
         if let problem, output.string.isEmpty, !halted { answer(problem) }
@@ -718,7 +747,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if !panel.isVisible {
             // The bubble has what was said after the last step; the box has it all.
             let last = (output.string as NSString).substring(from: min(answerFrom, (output.string as NSString).length)).trimmingCharacters(in: .whitespacesAndNewlines), all = last.isEmpty ? output.string.trimmingCharacters(in: .whitespacesAndNewlines) : last
-            if halted { badge.tell("Stopped", for: 1.6) } else if let problem { badge.say(problem) } else if all.isEmpty && plea == nil { badge.tell("Done", for: 1.6) } else { badge.say(all.isEmpty ? "Done" : all, offer: plea.map { ($0, "Open System Settings…", { [weak self] in self?.askScreen() }) }) }
+            var offer: (text: String, button: String, go: () -> Void)?
+            if let u = engine.lastShot { offer = ("Saved in \(u.deletingLastPathComponent().lastPathComponent)", "Show in Finder", { [weak self] in self?.showShot() }) }
+            if let plea { offer = (plea, "Open System Settings…", { [weak self] in self?.askScreen() }) }
+            if halted { badge.tell(took ? "The mouse is yours. What next?" : "Stopped", for: took ? 4 : 1.6) } else if let problem { badge.say(problem) } else if all.isEmpty && offer == nil { badge.tell("Done", for: 1.6) } else { badge.say(all.isEmpty ? "Done" : all, offer: offer) }
         }
         if problem != nil && !talking { badge.leave(halted ? .idle : .failed) }
         setLive(); if live.on && status != nil { buildMenu() }

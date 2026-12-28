@@ -78,7 +78,7 @@ extension SelfTest {
         let w = main { () -> NSWindow in
             fx.w.orderOut(nil); fx.w.contentView = NSView()
             let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 1440, height: 820), styleMask: [.titled], backing: .buffered, defer: false), h = Holder(frame: NSRect(x: 0, y: 0, width: 1440, height: 790))
-            w.isReleasedWhenClosed = false; w.title = "Garden plans — Claude"; h.root = root; root.up = h; w.contentView!.addSubview(h); w.orderBack(nil); return w
+            w.isReleasedWhenClosed = false; w.alphaValue = 0; w.ignoresMouseEvents = true; w.title = "Garden plans — Claude"; h.root = root; root.up = h; w.contentView!.addSubview(h); w.orderBack(nil); return w
         }
 
         let e = Engine(); e.onlyPid = getpid(); e.onlyTier = .prompt
@@ -196,6 +196,32 @@ extension SelfTest {
         check("an unknown sidebar: nothing opens", !click(on("New")).did); main { side.label = "Sidebar" }
         main { field.label = "Other" }
         check("an unknown message box: nothing is written", !act(["do": "set", "value": "x"]).1 && main { field.value } == "Ready"); main { field.label = ClaudeWindow.boxLabel }
+        // As in a project chat: the button is called just "Send". Only its place tells it from the others of that name.
+        func ending(_ k: [Fake]) -> Fake { Fake("AXGroup", "", c: ["cds-composer-trailing", "bottom-0"], r(869, 747, 72, 28), k) }
+        func plainSend(_ f: CGRect? = nil) -> Fake { btn("Send", ["cds-btn"], f ?? r(913, 747, 28, 28)) }
+        let short = plainSend(), tail = ending([Fake("AXCheckBox", "Dictate", r(877, 747)), Fake("AXGroup", "", r(913, 747), [short])]), old = card.kids
+        main { old.forEach { $0.up = nil }; card.kids = []; card.add(Fake("AXGroup", "", r(350, 747, 591, 28), [field])); card.add(Fake("AXGroup", "", c: ["cds-composer-leading"], r(314, 747), [pop("Add")])); card.add(tail) }
+        answer = false; x = act(["do": "click", "id": id(short)]); check("“Send” beside the message box asks, with where and every word", !x.1 && asked.count == 1 && asked[0].message == "Ready" && asked[0].lines == ["To: “Garden plans”"] && short.presses == 0, "\(asked) \(x.0)")
+        answer = true; x = act(["do": "click", "id": id(short)]); check("and sends after a yes", x.1 && short.presses == 1, x.0)
+        x = act(["do": "key", "keys": "return"]); check("Return does the same", x.1 && asked.count == 1 && short.presses == 2, x.0)
+        during = { field.value = "Changed" }; x = act(["do": "click", "id": id(short)]); check("“Send”: changed text asks again", x.1 && asked.count == 2 && asked[1].message == "Changed" && short.presses == 3, "\(asked.map(\.message))"); fill("Ready")
+        let mail = plainSend(r(800, 560)), draft = Fake("AXGroup", "", r(300, 400, 650, 200), [Fake("AXTextField", "Subject", value: "Roses", r(310, 410, 400)), Fake("AXTextArea", "Email body", value: "Dear Ada", r(310, 440, 600, 100)), btn("Discard"), mail])
+        with(draft) {
+            refused("“Send” on an email draft", mail); x = act(["do": "click", "id": id(mail)]); check("“Send” on an email draft: not even a question", asked.isEmpty && !x.1 && mail.presses == 0, x.0)
+            x = act(["do": "click", "id": id(short)]); check("and the message box still sends only its own message", x.1 && asked.count == 1 && asked[0].message == "Ready" && mail.presses == 0 && short.presses == 4, x.0)
+        }
+        let mine = plainSend(r(913, 600)); with(Fake("AXGroup", "", r(300, 590, 650, 45), [Fake("AXTextArea", "Email body", c: ["ProseMirror"], value: "Dear Ada", r(350, 600, 500, 21)), ending([mine])])) { refused("“Send” on a draft built like a message box", mine); check("then the message box is left alone too", !act(["do": "key", "keys": "return"]).1 && short.presses == 4 && mine.presses == 0) }
+        let answerSend = plainSend(r(800, 560)); with(Fake("AXGroup", "Which colour?", r(300, 500, 650, 100), [Fake("AXRadioButton", "Blue"), answerSend])) { refused("“Send” on a question card", answerSend) }
+        let inDialog = plainSend(r(400, 400)); with(Fake("AXGroup", "Share", sub: "AXApplicationDialog", r(300, 300, 400, 200), [inDialog])) { refused("“Send” in a dialog", inDialog); check("a dialog stops “Send” of the message box too", !act(["do": "click", "id": id(short)]).1 && short.presses == 4) }
+        let twin = plainSend(r(885, 747)); main { tail.add(twin) }; check("two “Send” beside the box: neither", !act(["do": "click", "id": id(short)]).1 && !act(["do": "key", "keys": "return"]).1 && short.presses == 4 && twin.presses == 0 && asked.isEmpty); main { _ = tail.kids.removeLast() }
+        let stray = plainSend(); main { tail.kids.removeLast(); card.add(stray) }; check("“Send” near the box but not in its row: refused", !act(["do": "click", "id": id(stray)]).1 && !act(["do": "key", "keys": "return"]).1 && stray.presses == 0 && asked.isEmpty); main { card.kids = []; old.forEach { card.add($0) } }
+        // The same in a thread, as it was seen there
+        let reply2 = Fake("AXTextArea", ClaudeWindow.replyLabel, c: ["tiptap", "ProseMirror"], value: "Every evening.", r(1040, 751, 372, 21)), send2 = plainSend(r(1384, 747, 28, 28))
+        let thread2 = Fake("AXGroup", "Water the roses", sub: "AXLandmarkRegion", r(976, 30, 464, 790), [Fake("AXToolbar", "Water the roses controls", r(976, 75), [head("Water the roses")]),
+            Fake("AXGroup", "Threads", sub: "AXTabPanel", r(976, 75, 464, 700), [Fake("AXGroup", "", r(1004, 747, 408, 28), [Fake("AXGroup", "", r(1040, 747, 372, 28), [reply2]), Fake("AXGroup", "", c: ["cds-composer-leading"], r(1004, 747), [pop("Add")]), ending([Fake("AXCheckBox", "Dictate", r(1348, 747)), send2])])])])
+        main { pane.kids.removeAll { $0 === overview }; pane.add(thread2) }; x = act(["do": "click", "id": id(send2)])
+        check("“Send” in a thread sends there, and says so", x.1 && send2.presses == 1 && send.presses == 0 && asked.count == 1 && asked[0].message == "Every evening." && asked[0].lines == ["To: the thread “Water the roses”, in “Garden plans”"], "\(asked) \(x.0)")
+        main { pane.kids.removeAll { $0 === thread2 }; pane.add(overview) }; asked = []
         check("and it still works after all that", act(["do": "key", "keys": "return"]).1 && send.presses == 1)
         check("not one key press or mouse click went out", Input.posted == 0, "\(Input.posted)")
         e.onlyTier = .view
