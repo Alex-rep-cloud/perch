@@ -25,17 +25,41 @@ struct Sense {
         return Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f)
     }
     var area: () throws -> AreaTool = AreaTool.settings
+    var clip: () -> Clip = Clip.now, measured: () -> Clip = Clip.measured
     /// Self-test: a second process within reach, called "SelfTest 2".
     var other: pid_t?
 }
 
-/// How the person has set up "save a picture of the selected area". Only read, never changed.
+/// How often the clipboard has changed, and whether a picture is on it. What it holds is never read: `size`, in pixels, only where macOS lets Perch look without asking the person.
+struct Clip {
+    var count: Int, picture = false, size: CGSize? = nil
+    static func now() -> Clip {
+        func f() -> Clip {
+            let p = NSPasteboard.general; return Clip(count: p.changeCount, picture: p.availableType(from: [.png, .tiff]) != nil)
+        }
+        return Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f)
+    }
+    /// Only ever of a picture that has just come.
+    static func measured() -> Clip {
+        func f() -> Clip {
+            let p = NSPasteboard.general; var c = Clip(count: p.changeCount); guard let kind = p.availableType(from: [.png, .tiff]) else { return c }
+            c.picture = true
+            if p.accessBehavior == .alwaysAllow, let r = p.data(forType: kind).flatMap(NSBitmapImageRep.init(data:)) { c.size = CGSize(width: r.pixelsWide, height: r.pixelsHigh) }
+            return c
+        }
+        return Thread.isMainThread ? f() : DispatchQueue.main.sync(execute: f)
+    }
+}
+
+/// How the person has set up "save a picture of the selected area". Only read, never changed. No folder: the picture goes to the clipboard.
 struct AreaTool {
-    var code: CGKeyCode, flags: CGEventFlags, folder: URL
+    var code: CGKeyCode, flags: CGEventFlags, folder: URL?
     static func settings() throws -> AreaTool {
         func pref(_ k: String, _ app: String) -> Any? { CFPreferencesAppSynchronize(app as CFString); return CFPreferencesCopyAppValue(k as CFString, app as CFString) }
         let keys = pref("AppleSymbolicHotKeys", "com.apple.symbolichotkeys") as? [String: Any], (code, flags) = try shortcut(keys?["30"] as? [String: Any])
-        if let to = pref("target", "com.apple.screencapture") as? String, to != "file" { throw Fail("macOS is set to send screenshots to \(to), not to a file, so there would be nothing to show. Nothing was taken.") }
+        let to = pref("target-screenshot", "com.apple.screencapture") as? String ?? pref("target", "com.apple.screencapture") as? String ?? "file"
+        if to == "clipboard" { return AreaTool(code: code, flags: flags, folder: nil) }
+        if to != "file" { throw Fail("macOS is set to send screenshots to \(to), so Perch could not tell whether one was taken. Nothing was taken. save_shot works all the same.") }
         let at = (pref("location", "com.apple.screencapture") as? String).map { ($0 as NSString).expandingTildeInPath }
         return AreaTool(code: code, flags: flags, folder: at.map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop"))
     }
@@ -47,9 +71,21 @@ struct AreaTool {
         guard p.count == 3, p[1].intValue < 128 else { throw Fail("Perch cannot read which shortcut saves a picture of the selected area, so nothing was taken") }
         return (CGKeyCode(p[1].intValue), CGEventFlags(rawValue: p[2].uint64Value).intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]))
     }
+    /// Screenshot shortcuts of macOS itself. It takes them from the keyboard; pressed inside one app they do nothing.
+    static func isShortcut(_ code: CGKeyCode, _ flags: CGEventFlags, _ keys: [String: Any]? = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any]) -> Bool {
+        [("28", 20), ("30", 21), ("184", 23)].contains { id, usual in
+            let set = keys?[id] as? [String: Any]; if (set?["enabled"] as? NSNumber)?.boolValue == false { return false }
+            let code = [85: 20, 86: 21, 87: 23][Int(code)].map { CGKeyCode($0) } ?? code           // some keyboards have the digits only on the number pad, for one who looks them up
+            guard let p = (set?["value"] as? [String: Any])?["parameters"] as? [NSNumber], p.count == 3 else { return code == usual && flags == [.maskCommand, .maskShift] }
+            return Int(code) == p[1].intValue && flags == CGEventFlags(rawValue: p[2].uint64Value).intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
+        }
+    }
+    static let apps: Set<String> = ["com.apple.screenshot.launcher", "com.apple.screencaptureui"]
+    static let instead = "For cmd+shift+4, or a picture taken with the macOS tool, use the step area_shot with the id, text or pixels of the part: it presses the shortcut and selects the part. Otherwise use save_shot."
     static func isTool(_ w: Pane) -> Bool { w.bundle == "com.apple.screencaptureui" || (w.bundle.isEmpty && ["screencapture", "screencaptureui"].contains(w.owner)) }
     /// Files in the folder that macOS marked as screen captures.
     func shots() throws -> Set<String> {
+        guard let folder else { return [] }
         do {
             return Set(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { n in
                 !n.hasPrefix(".") && getxattr(folder.appendingPathComponent(n).path, "com.apple.metadata:kMDItemIsScreenCapture", nil, 0, 0, 0) > 0
@@ -62,7 +98,7 @@ struct AreaTool {
 extension Engine {
     /// Steps that never start before the whole call has arrived, also in live mode.
     static let whole: Set<String> = ["drag", "area_shot", "save_shot"]
-    static var fileWait = 12_000.0
+    static var fileWait = 12_000.0, toolWait = 7000.0
     private struct End { let p: CGPoint, el: AXUIElement, pane: Pane, says: String, frame: CGRect? }
 
     private func mayUseMouse() throws {
@@ -150,13 +186,31 @@ extension Engine {
     // MARK: whether to ask
 
     func climb(_ e: AXUIElement, _ n: Int) -> [AXUIElement] { var out = [e]; while out.count < n, let up = AX.element(out.last!, kAXParentAttribute) { out.append(up) }; return out }
-    /// Whether this drag can only select text or set a slider or scroll bar. Everything else may move something, so the person is asked.
+    /// Why the person is asked before this drag: by where it ends. Moving, drawing and resizing need no question.
+    private func concern(_ a: End, _ b: End, _ t: Target, _ t2: Target) -> String? {
+        let web = { (e: End) in self.climb(e.el, 200).contains { AX.string($0, kAXRoleAttribute) == "AXWebArea" } }
+        /// The control and what it is in, but not the page or window as a whole: its title says nothing about this spot.
+        func names(_ e: End, _ n: Int) -> [String] { climb(e.el, n).prefix { !["AXWebArea", "AXWindow", "AXApplication"].contains(AX.string($0, kAXRoleAttribute) ?? "AXApplication") }.map(Self.liveLabel) }
+        let title = AX.element(b.el, kAXWindowAttribute).flatMap { AX.string($0, kAXTitleAttribute) } ?? ""
+        if AX.string(b.el, kAXSubroleAttribute) == "AXTrashDockItem" { return "That deletes it." }
+        if let why = names(b, 8).lazy.compactMap(Policy.landing).first { return why }
+        if t2.bundle == "com.apple.finder", let why = Policy.landing(title) { return why }
+        let near = a.pane.id == b.pane.id, writes = climb(b.el, 4).contains { Self.fields.contains(AX.string($0, kAXRoleAttribute) ?? "") }
+        if Policy.isMessaging(t2.bundle), !near || writes { return "It may be sent." }
+        if t2.bundle == "com.apple.dock", Policy.isMessaging(AX.string(b.el, kAXURLAttribute) ?? "") || (AX.copy(b.el, kAXURLAttribute) as? URL).flatMap({ Bundle(url: $0)?.bundleIdentifier }).map(Policy.isMessaging) == true { return "It may be sent." }
+        if t2.pid != t.pid, web(b) { return "That may upload it." }
+        if let i = climb(a.el, 4).firstIndex(where: { ["AXButton", "AXSlider"].contains(AX.string($0, kAXRoleAttribute) ?? "") }), names(a, i + 1).contains(where: Policy.kept) { return "It may do what it says there." }
+        if names(a, 3).contains(where: Policy.hasGuests) { return "Its guests may be notified." }
+        for e in [b, a] where web(e) { if let w = climb(e.el, 200).first(where: { AX.string($0, kAXRoleAttribute) == "AXWebArea" }), Policy.isGrave(AX.copy(w, kAXURLAttribute) as? URL, AX.string(w, kAXTitleAttribute) ?? "") { return "This looks like a page for paying or signing in." } }
+        return nil
+    }
+    /// Whether this drag can only select text or set a slider or scroll bar.
     private func harmless(_ a: End, _ b: End, _ t: Target) -> Bool {
         guard a.pane.id == b.pane.id, t.bundle != "com.apple.finder" else { return false }
         let up = climb(a.el, 4), roles = up.map { AX.string($0, kAXRoleAttribute) ?? "" }
         // The knob, or the bar itself.
         if let i = roles.firstIndex(where: { ["AXSlider", "AXScrollBar"].contains($0) }), roles[..<i].allSatisfy({ $0 == "AXValueIndicator" }) {
-            return roles[i] == "AXScrollBar" || !Policy.isRisky(up[...i].map(Self.liveLabel).joined(separator: " / "))
+            return roles[i] == "AXScrollBar" || !Policy.kept(up[...i].map(Self.liveLabel).joined(separator: " / "))
         }
         let texts = ["AXTextArea", "AXTextField", "AXComboBox"]
         guard let i = roles.firstIndex(where: texts.contains), roles[..<i].allSatisfy({ ["AXStaticText", "AXGroup"].contains($0) }) else { return false }
@@ -189,6 +243,7 @@ extension Engine {
     func drag(_ s: [String: Any], _ t: Target) throws -> String {
         try mayUseMouse()
         try need(.full, t, "drag")
+        if AreaTool.apps.contains(t.bundle.lowercased()) { throw Fail("Perch does not work the screenshot toolbar by hand. \(AreaTool.instead)") }
         var ends = (s["from"] as? [String: Any], s["to"] as? [String: Any])
         if ends.0 == nil, ends.1 == nil, let x = s["x"], let y = s["y"], let x2 = s["to_x"], let y2 = s["to_y"] { ends = (["x": x, "y": y], ["x": x2, "y": y2]) }
         guard let from = ends.0, let to = ends.1 else { throw Fail("drag needs from and to, or x, y, to_x and to_y") }
@@ -202,12 +257,12 @@ extension Engine {
         guard hypot(a.x - b.x, a.y - b.y) >= 3 else { throw Fail("the two ends are the same spot") }
         let way = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)).insetBy(dx: -12, dy: -12)
         usingMouse(way); defer { usingMouse(nil) }              // the icon makes room before Perch looks what is there
-        let one = try end(a, t), two = try end(b, t2), free = harmless(one, two, t)
+        let one = try end(a, t), two = try end(b, t2), free = harmless(one, two, t), why = free ? nil : concern(one, two, t, t2)
         // Pixels count only in the window they were read from, not in another one of that app in the same place.
         for (e, s) in [(one, from), (two, to)] where s["x"] != nil && s["y"] != nil { guard let q = shot, Sight.number(q.window) == e.pane.id else { throw Fail("another window is there since the shot; take a new one") } }
-        if !free {
+        if let why {
             let there = t2.pid == t.pid ? (one.pane.id == two.pane.id ? "" : " in another window of \(t.name)") : " in \(t2.name)"
-            try ask("Drag \(one.says) in \(t.name) onto \(two.says)\(there)? It may move or change something.", one.el)
+            try ask("Drag \(one.says) in \(t.name) onto \(two.says)\(there)? \(why)", one.el)
             try going(); raise()
             try same(one, t); try same(two, t2)
         }
@@ -296,11 +351,14 @@ extension Engine {
         let r = want.intersection(whole)
         guard !r.isNull, r.width >= 8, r.height >= 8 else { throw Fail("that area is empty, out of sight or too small (at least 8 points each way)") }
         guard sense.displays().contains(where: { $0.contains(r) }) else { throw Fail("that area is not wholly on one screen, so nothing was taken") }
-        let tool = try sense.area(), before = try tool.shots()
+        let tool = try sense.area(), before = try tool.shots(); var clip = sense.clip().count
         if onlyPid == nil { activate(t); AX.set(w, kAXMainAttribute, kCFBooleanTrue); usleep(80_000) }
         // The icon may step aside, but it is no matter if it is in the picture.
         let way = r.insetBy(dx: -12, dy: -12); usingMouse(way); defer { usingMouse(nil) }; usleep(120_000)
         try fit(r, t, id)
+        // Its little preview of the last picture stays for some five seconds; that one is worth waiting for.
+        let clear = nowMs() + Self.toolWait
+        while sense.panes().contains(where: { AreaTool.isTool($0) && $0.frame.contains(r) }), nowMs() < clear { try going(); usleep(50_000) }
         if sense.panes().contains(where: { AreaTool.isTool($0) && $0.frame.contains(r) }) { throw Fail("the macOS screenshot tool is already open, so Perch leaves it to the user") }
         cue?(Cue(kind: .work, label: "Taking a screenshot"))
         func up() -> Bool { sense.panes().contains { AreaTool.isTool($0) && $0.alpha > 0 && $0.frame.contains(r) } }
@@ -314,7 +372,7 @@ extension Engine {
                     seen = true; try mouse.toolIsOpen(); usleep(150_000)
                     try going(); try fit(r, t, id)              // once more, now that nothing else can come before it
                     guard AX.frame(w).map({ Sight.near($0, whole) }) == true else { throw Fail("the window moved, so nothing was taken") }
-                    try mouse.drag(CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), check: going)
+                    try mouse.drag(CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX - 1, y: r.maxY - 1), check: going, last: { [unowned self] in clip = sense.clip().count })
                 } catch {
                     // Asked for but not wanted any more: it must not stay open behind the person's back.
                     // And an Escape in the middle of a selection only ends the selection: the tool needs one more.
@@ -324,13 +382,25 @@ extension Engine {
                 }
             }
         } catch let f as Fail where f.msg == Hand.takenOver { throw Fail(Self.yours, refused: true) }
-        // macOS writes the file once its little preview is gone, some five seconds later.
-        let limit = nowMs() + Self.fileWait, cut = !whole.insetBy(dx: -1, dy: -1).contains(want) ? "; cut to what the window shows" : ""
+        // The clipboard has it at once. A file comes once the little preview of macOS is gone, some five seconds later.
+        let t0 = nowMs(), limit = t0 + (tool.folder == nil ? min(5000, Self.fileWait) : Self.fileWait), cut = !whole.insetBy(dx: -1, dy: -1).contains(want) ? "; cut to what the window shows" : ""
+        /// The tool is still waiting for a selection: then nothing was taken, and it must not stay open.
+        func shut() { let end = nowMs() + 2000; while nowMs() < end, up() { mouse.closeTool(); usleep(300_000) } }
         while nowMs() < limit {
-            if let new = try tool.shots().subtracting(before).sorted().last { kept += 1; lastShot = tool.folder.appendingPathComponent(new); return "saved as \"\(new)\" in \(tool.folder.lastPathComponent)\(cut)" }
+            if sense.clip().count != clip {
+                let c = sense.measured(); if c.picture {
+                    kept += 1
+                    let k = Self.sharpness(r), size = c.size.map { " (\(Int($0.width))x\(Int($0.height)))" } ?? ""
+                    if let z = c.size, abs(z.width - r.width * k) > 6 || abs(z.height - r.height * k) > 6 { throw Fail("a picture came onto the clipboard\(size), but it is not of the part that was selected. Tell the user; do not try again by yourself.") }
+                    return "taken with the macOS tool\(size)\(cut). It is on the user's clipboard, not in a file: tell them it's on their clipboard, ready to paste"
+                }
+                // Emptied, and the picture is still on its way; or something else was copied.
+            }
+            if let folder = tool.folder, let new = try tool.shots().subtracting(before).sorted().last { kept += 1; lastShot = folder.appendingPathComponent(new); return "saved as \"\(new)\" in \(folder.lastPathComponent)\(cut)" }
             if stopped || interrupted { break }
-            usleep(150_000)
+            usleep(tool.folder == nil ? 40_000 : 150_000)
         }
-        throw Fail("the area was selected, but no new file has appeared in \(tool.folder.lastPathComponent). Tell the user; do not try again by yourself.")
+        shut()
+        throw Fail("no picture was taken: the area was dragged over, but \(tool.folder.map { "no new file has appeared in \($0.lastPathComponent)" } ?? "nothing new has come onto the clipboard"). Tell the user; do not try again by yourself.")
     }
 }

@@ -327,6 +327,9 @@ final class Engine {
     }
 
     static let appFolders = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+    func toolbar(_ bundle: String) throws {
+        if AreaTool.apps.contains(bundle.lowercased()), fromPanel, Policy.shots(asked) > 0 { throw Fail("Not opened: Perch does not work the screenshot toolbar by hand. \(AreaTool.instead)") }
+    }
     private func open(_ name: String) throws {
         if onlyPid != nil { throw Fail("not in self-test") }
         let ws = NSWorkspace.shared
@@ -334,6 +337,8 @@ final class Engine {
         guard !name.contains("/"), let url = running?.bundleURL ?? ws.urlForApplication(withBundleIdentifier: name)
             ?? Self.appFolders.map({ URL(fileURLWithPath: "\($0)/\(name).app") }).first(where: { FileManager.default.fileExists(atPath: $0.path) })
         else { throw Fail("No app called \(name).") }
+        // Its toolbar needs a click that Perch cannot give it; the picture has a step of its own.
+        try toolbar(Bundle(url: url)?.bundleIdentifier ?? "")
         if tier(of: Bundle(url: url)?.bundleIdentifier ?? "") == .off { throw Fail("\(name) is off limits to Perch.") }
         cue?(Cue(kind: .work, label: "Opening \(Self.short(url.deletingPathExtension().lastPathComponent))"))
         let done = DispatchSemaphore(value: 0)
@@ -381,17 +386,24 @@ final class Engine {
     }
 
     private func gate(_ label: String, _ what: String, _ t: Target) throws {
-        guard Policy.isRisky(label) else { return }
+        guard risky(label, t) else { return }
         try ask("\(what) “\(label.prefix(80))” in \(t.name)?")
     }
+    /// Perch's own panel, at work on something the person asked for: then only what they want to be asked about. Other Claudes keep the stricter questions.
+    var fewer: Bool { fromPanel && !asked.isEmpty }
+    private func risky(_ label: String, _ t: Target?) -> Bool { !fewer ? Policy.isRisky(label) : Policy.kept(label) || (t.map { Policy.isStore($0.bundle) } == true && Policy.fetches(label)) }
+    static let fields: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+    private func isField(_ e: AXUIElement) -> Bool { Self.fields.contains(AX.string(e, kAXRoleAttribute) ?? "") && AX.settable(e, kAXValueAttribute) }
     /// A click on `e`. Its own label decides, or for "OK" and the like, what the dialog around it says.
     private func gate(_ e: AXUIElement, _ label: String, _ t: Target) throws {
         let b = owner(e), full = CFEqual(b, e) ? label : label + " / " + Self.liveLabel(b)
-        if Policy.isRisky(full) { try ask("Click “\(full.prefix(80))” in \(t.name)?", b, sends: Policy.sends(full), t) }
-        else if let why = dialogConcern(b, full) { try ask("Click “\(full.prefix(60))” in \(t.name)? \(why)", b) }
+        if fewer, isField(b) { return }             // a click there only puts the cursor in it
+        if risky(full, t) || (fewer && Policy.replies(full) && isWeb(b)) { try ask("Click “\(full.prefix(80))” in \(t.name)?", b, sends: Policy.sends(full), t) }
+        else if let why = dialogConcern(b, full, t) { try ask("Click “\(full.prefix(60))” in \(t.name)? \(why)", b) }
+        else if fewer, let why = nameless(b, t) { try ask("Click \(Self.short(full).isEmpty ? "an unlabelled button" : "“\(full.prefix(60))”") in \(t.name)? \(why)", b, sends: true, t) }
     }
     /// The button a click really lands on: pages often report the text or picture inside it.
-    private func owner(_ e: AXUIElement) -> AXUIElement {
+    func owner(_ e: AXUIElement) -> AXUIElement {
         var n = e
         guard ["AXStaticText", "AXImage", "AXGroup", "AXUnknown"].contains(AX.string(e, kAXRoleAttribute) ?? "AXUnknown") else { return e }
         for _ in 0..<5 {
@@ -441,8 +453,10 @@ final class Engine {
         cue(Cue(kind: .work, frame: e.flatMap(AX.frame), label: e != nil && named ? "\(verb) \(Self.name(e!))" : verb))
     }
 
-    private func dialogConcern(_ e: AXUIElement, _ label: String) -> String? {
-        guard Policy.isGoAhead(label), !["AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXMenuItem"].contains(AX.string(e, kAXRoleAttribute) ?? "") else { return nil }
+    /// `any`: whatever the label is, as for a spot without one.
+    private func dialogConcern(_ e: AXUIElement, _ label: String, _ t: Target, any: Bool = false) -> String? {
+        let fewer = fewer
+        guard any || (fewer ? Policy.isGeneric(label) : Policy.isGoAhead(label)), !["AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXMenuItem"].contains(AX.string(e, kAXRoleAttribute) ?? "") else { return nil }
         let unread = "Perch could not read everything the dialog says."
         // Nearest dialog around it: a sheet, a window that is a dialog, or one drawn by a web page.
         var n: AXUIElement? = e, hops = 0
@@ -452,14 +466,54 @@ final class Engine {
             if hops > 150 || nowMs() > end { return unread }
             let role = AX.string(x, kAXRoleAttribute) ?? "", sub = AX.string(x, kAXSubroleAttribute) ?? ""
             if ["AXSheet", "AXDialog", "AXPopover"].contains(role) || ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"].contains(sub) { break }
-            if role == "AXApplication" { return nil }
-            if role == "AXWindow" { if AX.copy(x, kAXModalAttribute) as? Bool == true { break }; return nil }
+            if role == "AXApplication" { return fewer ? around(e, label) : nil }
+            if role == "AXWindow" { if AX.copy(x, kAXModalAttribute) as? Bool == true { break }; return fewer ? around(e, label) : nil }
             n = AX.element(x, kAXParentAttribute)
         }
-        guard let dialog = n else { return nil }
+        guard let dialog = n else { return fewer ? around(e, label) : nil }
         let (text, whole) = Self.words(in: dialog)
+        if fewer {
+            if Policy.picksFile(label), Policy.showsPages(t.bundle), !isWeb(e) { return "It may upload or download a file." }
+            if let c = Policy.stake(text, for: label) { return "The dialog says: “\(c)”" }
+            if !whole { return unread }
+            return Policy.confirms(label) && text.isEmpty ? "It does not say what for." : grave(e)
+        }
         if let c = Policy.concern(text) { return "The dialog says: “\(c)”" }
         return whole && !text.isEmpty ? nil : unread
+    }
+    /// The page an element is in is one for paying or signing in.
+    private func grave(_ e: AXUIElement) -> String? {
+        var n: AXUIElement? = e, hops = 0
+        while let x = n, hops < 150 {
+            if AX.string(x, kAXRoleAttribute) == "AXWebArea" { return Policy.isGrave(AX.copy(x, kAXURLAttribute) as? URL, [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { AX.string(x, $0) }.joined(separator: " ")) ? "This looks like a page for paying or signing in." : nil }
+            n = AX.element(x, kAXParentAttribute); hops += 1
+        }
+        return nil
+    }
+    /// The part of a page an element belongs to, up to a few hundred letters of text: what it says, what its buttons are called, and whether it wants a password.
+    private func region(_ e: AXUIElement) -> (text: String, buttons: [String], secret: Bool) {
+        var best = (text: "", buttons: [String](), secret: false), n = AX.element(e, kAXParentAttribute), hops = 0; let end = nowMs() + 300
+        while let x = n, hops < 12, nowMs() < end, !["AXWebArea", "AXWindow", "AXApplication"].contains(AX.string(x, kAXRoleAttribute) ?? "AXApplication") {
+            let (text, whole) = Self.words(in: x); if !whole || text.count > 600 { break }
+            var buttons: [String] = [], secret = false, stack = [x], seen = 0
+            while let y = stack.popLast(), seen < 300 {
+                seen += 1; let role = AX.string(y, kAXRoleAttribute) ?? ""
+                if role == "AXButton" { buttons.append(Self.liveLabel(y)); continue }
+                if AX.string(y, kAXSubroleAttribute) == kAXSecureTextFieldSubrole as String { secret = true; continue }
+                stack += AX.elements(y, kAXChildrenAttribute)
+            }
+            best = (text, buttons, secret); n = AX.element(x, kAXParentAttribute); hops += 1
+        }
+        return best
+    }
+    /// A generic button outside any dialog: in a page, its form decides.
+    private func around(_ e: AXUIElement, _ label: String) -> String? {
+        if isWeb(e) {
+            if let why = grave(e) { return why }
+            let r = region(e); if r.secret { return "There is a password field beside it." }
+            if let c = Policy.stake(r.text, for: label) { return "Beside it, it says: “\(c)”" }
+        }
+        return Policy.confirms(label) ? "It does not say what for." : nil
     }
     /// The text of a dialog without its buttons and fields, and whether that was all of it.
     private static func words(in dialog: AXUIElement) -> (String, Bool) {
@@ -710,7 +764,7 @@ final class Engine {
             try need(.full, t, kind)
             let (e, label) = try resolve(s, t)
             if claudePage(e, t) != nil { throw leaveIt("Not done: only single clicks there") }
-            try gate(e, label, t)
+            if kind == "double_click" || !fewer { try gate(e, label, t) }           // a right click only opens a menu
             show(kind == "double_click" ? "Double-clicking" : "Right-clicking", e)
             try mouse(center(e), t, right: kind == "right_click", count: kind == "double_click" ? 2 : 1)
             return ""
@@ -723,7 +777,7 @@ final class Engine {
             if hit.map({ claudePage($0, t) != nil }) ?? (showsPages(t) && shownClaudePage(t) != nil) { throw leaveIt("Not done: no clicking by position there") }
             // What is drawn there may have no label, so say so rather than guess that it is harmless.
             let label = hit.map(Self.liveLabel) ?? ""
-            if let hit, !label.isEmpty { try gate(hit, label, t) } else { try ask("Click an unlabelled spot in \(t.name)?", hit) }
+            if let hit, !label.isEmpty { try gate(hit, label, t) } else if !fewer { try ask("Click an unlabelled spot in \(t.name)?", hit) } else if let hit, !isField(hit), let why = dialogConcern(hit, "", t, any: true) ?? nameless(owner(hit), at: p, t) { try ask("Click an unlabelled spot in \(t.name)? \(why)", hit) }
             cue?(Cue(kind: .work, frame: CGRect(x: p.x - 1, y: p.y - 1, width: 2, height: 2), label: "Clicking"))
             try mouse(p, t)
             return label.isEmpty ? "unlabelled" : String(label.prefix(60))
@@ -754,6 +808,7 @@ final class Engine {
         case "key":
             try need(.full, t, "press keys")
             guard let k = s["keys"] as? String, let (code, flags) = Input.parse(k) else { throw Fail("cannot read keys", unresolved: true) }
+            if AreaTool.isShortcut(code, flags) { throw Fail("Not pressed: \(k) belongs to macOS, and Perch's key presses reach only the app. " + (fromPanel ? AreaTool.instead : "Tell the user.")) }
             if let done = try keyOnClaude(code, flags, t) { return done }
             try gateKey(k, code, flags, t)
             show(Self.keyLabel(k), nil)
@@ -910,7 +965,7 @@ final class Engine {
             }
         }
         // From here on the text is real keys, and those press buttons too.
-        if breaks && !Policy.isMessaging(t.bundle) { _ = try gatePress("Type text with a line break", 36, f, t) }
+        if breaks && !Policy.isMessaging(t.bundle) { _ = try gatePress("Type text with a line break", 36, f, t, typing: v) }
         else if v.contains(" ") { _ = try gatePress("Type a space", 49, f, t) }
         if onlyPid != nil { throw Fail("no key events in self-test") }
         Input.type(v, pid: t.pid)
@@ -919,16 +974,34 @@ final class Engine {
     }
 
     /// Return (36) presses the default button, of a sheet too; Return and Space press the focused one. True when it asked.
-    private func gatePress(_ what: String, _ code: CGKeyCode, _ f: AXUIElement?, _ t: Target) throws -> Bool {
+    private func gatePress(_ what: String, _ code: CGKeyCode, _ f: AXUIElement?, _ t: Target, typing: String = "") throws -> Bool {
         let w = code == 36 ? try? window(t) : nil
         let sheets = w.map { AX.elements($0, kAXChildrenAttribute).filter { AX.string($0, kAXRoleAttribute) == "AXSheet" } } ?? []
         let buttons = (sheets + [w].compactMap { $0 }).compactMap { AX.element($0, kAXDefaultButtonAttribute) } + [f].compactMap { $0 }.filter { AX.string($0, kAXRoleAttribute) == "AXButton" }
         for (b, l) in buttons.map({ ($0, Self.liveLabel($0)) }) {
-            let why = Policy.isRisky(l) ? "" : dialogConcern(b, l).map { " " + $0 }
+            let why = risky(l, t) ? "" : (dialogConcern(b, l, t) ?? (fewer ? nameless(b, t) : nil)).map { " " + $0 }
             if let why { try ask("\(what), which triggers “\(l.prefix(60))” in \(t.name)?\(why)", b, sends: Policy.sends(l), t); return true }
         }
-        if code == 36 && returnSubmits(f, t) { try ask("\(what) in a web page in \(t.name)? It may submit or send something.", f); return true }
+        if code == 36 && returnSubmits(f, t) {
+            guard fewer else { try ask("\(what) in a web page in \(t.name)? It may submit or send something.", f); return true }
+            if let why = submits(f, t) { try ask("\(what) in a web page in \(t.name)? \(why)", f); return true }
+        }
+        // A box without a name, in a page or an app: what is around it tells whether it is for a message.
+        if code == 36, fewer, let f, let why = composes(f, typing: typing, t) { try ask("\(what) in \(t.name)? \(why)", f, sends: true, t); return true }
         return false
+    }
+
+    /// Whether Return in this field of a page sends, pays, signs in and so on. The field, its form and the page decide.
+    private func submits(_ f: AXUIElement?, _ t: Target) -> String? {
+        guard let f else { return "Perch cannot tell where it goes." }
+        let name = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute].compactMap { AX.string(f, $0) }.joined(separator: " / ") + " / " + (AX.element(f, kAXTitleUIElementAttribute).map(Self.liveLabel) ?? "")
+        if Policy.takesMessage(name) || Policy.kept(name) { return "It may send what is written there." }
+        if let why = grave(f) { return why }
+        let r = region(f), many = AX.string(f, kAXRoleAttribute) == "AXTextArea"
+        if r.secret { return "It may sign in." }
+        // In a longer text Return is a new line, unless there is something to send it with.
+        if let b = r.buttons.first(where: { many ? Policy.sends($0) : Policy.kept($0) || Policy.replies($0) || Policy.confirms($0) }) { return "It may do what “\(b.prefix(60))” does." }
+        return many ? nil : Policy.stake(r.text, for: "OK").map { "Beside it, it says: “\($0)”" }
     }
 
     /// Shortcuts by name. A plain character is typed text, so it is not shown.
@@ -948,10 +1021,13 @@ final class Engine {
             let asked = try gatePress("Press \(k)", code, f, t)
             if !asked && code == 36 && (flags.contains(.maskCommand) || Policy.isMessaging(t.bundle)) { try ask("Press \(k) in \(t.name)? It may send or submit.", f, sends: Policy.isMessaging(t.bundle), t) }
         }
-        if code == 51 && flags.contains(.maskCommand) { try ask("Press \(k) in \(t.name)? It may delete something.") }
+        if fewer {
+            // In a text it takes away letters; anywhere else, whatever is selected.
+            if code == 51 || code == 117, f.map(isField) != true { try ask("Press \(k) in \(t.name)? It may delete what is selected.", f) }
+        } else if code == 51 && flags.contains(.maskCommand) { try ask("Press \(k) in \(t.name)? It may delete something.") }
         guard flags.contains(.maskCommand) else { return }
-        if let item = menuItem(code, flags, t), Policy.isRisky(item) { try ask("Press \(k), “\(item)” in \(t.name)?") }
-        else if code == Input.parse("q")?.0 { try ask("Press \(k) in \(t.name)? It may quit the app.") }
+        if let item = menuItem(code, flags, t), risky(item, t) { try ask("Press \(k), “\(item)” in \(t.name)?") }
+        else if !fewer, code == Input.parse("q")?.0 { try ask("Press \(k) in \(t.name)? It may quit the app.") }
     }
 
     /// The menu command a shortcut stands for, so that a shortcut cannot skip the question its menu item would ask.

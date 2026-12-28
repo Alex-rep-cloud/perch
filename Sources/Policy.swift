@@ -61,7 +61,7 @@ enum Policy {
         "^(?:(?:yes|yep|ok|okay|oui)\\b.*|(?:continue|next|proceed|done|apply|finish|got it|i understand|understood|go ahead|let.s go|start|continuer|suivant|poursuivre|d.accord|terminer|terminé|appliquer|compris|j.ai compris|c.est parti|commencer|démarrer)(?:[ ,]+(?:anyway|now|to|with|without|and|quand même|maintenant|vers|avec|sans|et)\\b.*)?)[ .!…>→]*$",
         options: .caseInsensitive)
     // What a dialog says, in sentences: "will be deleted" matters as much as "delete".
-    private static let money = try! NSRegularExpression(pattern:
+    static let money = try! NSRegularExpression(pattern:
         "[$€£¥]\\s?\\d|\\d\\s?(?:[$€£¥]|(?:usd|eur|gbp|chf)\\b)|"
         + "\\b(?:charged|charges|payments?|paid|price|cost|costs|fees?|billed|billing|invoice|refund|credit card|debit card|subscription|free trial|renews|dollars?|euros?|"
         + "paiements?|payant|payante|prix|coût|coûte|coûtera|montant|frais|facture|facturé|facturée|facturation|débité|débitée|prélevé|prélevée|prélèvement|remboursement|carte bancaire|carte de crédit|abonnement|essai gratuit)\\b|"
@@ -120,13 +120,18 @@ enum Policy {
     static func wantsShot(_ said: String) -> Bool {
         Instant.fold(said).split(whereSeparator: { ".!?;\n…".contains($0) }).contains { part in
             let s = String(part)
-            return hit(noShot, s) == nil && hit(shotWords, s) != nil
+            return hit(noShot, s) == nil && (hit(shotWords, s) != nil || hit(shotKeys, s) != nil)
         }
     }
     /// How many files that comes to: one for each time they ask, more when they speak of more.
-    static func shots(_ said: [String]) -> Int { let of = said.filter(wantsShot); return of.contains { hit(many, Instant.fold($0)) != nil } ? 20 : of.count }
+    static func shots(_ said: [String]) -> Int { let of = said.filter(wantsShot); return of.contains { let s = Instant.fold($0); return hit(many, theKeys.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")) != nil } ? 20 : of.count }
     private static let many = try! NSRegularExpression(pattern: "\\b(?:both|each|every|all|several|two|three|four|five|six|[2-9]|screen ?shots|pictures|photos|images|(?:screen )?captures|les deux|chaque|tous|toutes|plusieurs|deux|trois|quatre|cinq)\\b", options: .caseInsensitive)
-    private static let noShot = try! NSRegularExpression(pattern: "\\b(?:don't|do not|never|no more|without)\\b|\\bn(?:e |')(?:\\w+ ){0,3}(?:pas|plus|jamais)\\b|\\b(?:prends|fais|capture) (?:pas|plus)\\b|\\bfais (?:moi )?voir\\b|^(?:how|why|when|comment|pourquoi|quand)\\b", options: .caseInsensitive)
+    private static let noShot = try! NSRegularExpression(pattern: "\\b(?:don't|do not|never|no more|without)\\b|\\bn(?:e |')(?:\\w+ ){0,3}(?:pas|plus|jamais)\\b|\\b(?:prends|fais|capture) (?:pas|plus)\\b|\\bfais (?:moi )?voir\\b|^(?:how|why|when|comment|pourquoi|quand)\\b|^(?:what|which|does|did|is|are|there|que|qu'|quel|quelle|c'est|est ce|il y a)\\b(?=.*(?:shift|maj|⇧))", options: .caseInsensitive)
+    /// ⌘⇧4 as people say or write it, and asked for: "press command shift 4 and select the picture".
+    private static let keys = { let c = "(?:\\b(?:command|commande|cmd)\\b|⌘)", s = "(?:\\b(?:shift|maj|majuscule)\\b|⇧)", and = " ?(?:\\+|\\bplus\\b|\\bet\\b|\\band\\b)? ?"; return "(?:\(c)\(and)\(s)|\(s)\(and)\(c))\(and)(?:4|four|quatre)\\b" }()
+    private static let theKeys = try! NSRegularExpression(pattern: keys, options: .caseInsensitive)
+    private static let shotKeys = try! NSRegularExpression(pattern:
+        "(?:^|\\b(?:press|hit|use|do|try|push|type|take|grab|select|capture|with|using|appuie|appuies|appuyer|appuyez|utilise|utiliser|utilisez|fais|faire|faites|tape|taper|tapez|prends|prendre|prenez|selectionne|selectionner|selectionnez|avec|essaie|essaye|lance|please|perch) (?:[^ ]+ ){0,6}?)\(keys)", options: .caseInsensitive)
     private static let shotWords: NSRegularExpression = {
         let noun = "(?:screen ?shots?|screen ?(?:captures?|grabs?)|snapshots?|captures?|copies? d'ecran)\\b"
         return try! NSRegularExpression(pattern:

@@ -780,8 +780,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func run(_ c: Instant.Command, _ text: String, _ id: String, _ f: Flow) {
         quick = true; if f.done.isEmpty { answer("") }; mood()
         let since = engine.stops, stopped = stops, args: [String: Any] = ["app": id, "steps": c.steps, "since": since, "unasked": !f.over], perform = perform
+        let alone = task == nil; if alone { engine.wished(text, new: true) }         // an instant command is a request like any other
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            let (o, ok) = perform(args)
+            let (o, ok) = perform(args); if alone { self?.engine.granted() }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.quick = false; self.control = nil; self.acting = false; self.asking = false; self.stale = true; self.screen = nil; self.sentScreen = ""; self.lastHeard = nowMs()

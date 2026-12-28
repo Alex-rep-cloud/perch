@@ -76,31 +76,36 @@ extension SelfTest {
         check("from the middle of one to the middle of the other", close(down?.p, middle(a)) && close(up?.p, middle(b)), "\(String(describing: down?.p)) \(middle(a)) \(String(describing: up?.p)) \(middle(b))")
         check("no Escape, no key held", paper.escape == nil && ev.allSatisfy { $0.flags.intersection([.maskCommand, .maskAlternate, .maskShift, .maskControl]).isEmpty })
         check("then the pointer goes back", close(ev.last?.p, CGPoint(x: -3900, y: -3900)) && ev.last?.type == .mouseMoved, "\(String(describing: ev.last))")
-        check("it asked first, and said what goes where", asked.count == 1 && asked[0].contains("Card") && asked[0].contains("Shelf") && asked[0].contains("SelfTest"), "\(asked)")
-        answer = false; r = act(step); check("no: nothing is touched", !r.1 && still && paper.all.isEmpty && r.0.contains("did not approve"), r.0); answer = true
+        check("moving something does not ask", asked.isEmpty, "\(asked)")
+        for _ in 0..<5 { r = act(step); check("one stroke after another: no question", r.1 && asked.isEmpty, "\(asked) \(r.0)") }
+        // Where the end is a place for uploads, it does.
+        func upload(_ on: Bool) { main { b.toolTip = on ? "Drop files here to upload" : nil } }
+        upload(true); r = act(step); check("where it may upload something it asks first, and says what goes where", asked.count == 1 && asked[0].contains("Card") && asked[0].contains("Shelf") && asked[0].contains("SelfTest") && asked[0].contains("upload"), "\(asked)")
+        answer = false; r = act(step); check("no: nothing is touched", !r.1 && still && paper.all.isEmpty && r.0.contains("did not approve"), r.0); answer = true; upload(false)
 
         // By pixels of the last shot, in the short form
         e.canSee = { true }; e.passwordTyped = { _ in false }; e.snap = { try ownPicture($0, $1) }
         let pic = e.run("shot", [:]).0, k0 = CGFloat(pic.jpeg.flatMap { NSBitmapImageRep(data: $0)?.cgImage?.width } ?? 1) / frame.width, pa = middle(a), pb = middle(b)
         let short: [String: Any] = ["do": "drag", "x": Double((pa.x - frame.minX) * k0), "y": Double((pa.y - frame.minY) * k0), "to_x": Double((pb.x - frame.minX) * k0), "to_y": Double((pb.y - frame.minY) * k0)]
-        r = act(short); check("x, y, to_x, to_y: from and to those pixels, after a question", r.1 && asked.count == 1 && close(paper.all.first { $0.type == .leftMouseDown }?.p, pa, 2) && close(paper.all.first { $0.type == .leftMouseUp }?.p, pb, 2), "\(asked) \(r.0)")
+        r = act(short); check("x, y, to_x, to_y: from and to those pixels", r.1 && asked.isEmpty && close(paper.all.first { $0.type == .leftMouseDown }?.p, pa, 2) && close(paper.all.first { $0.type == .leftMouseUp }?.p, pb, 2), "\(asked) \(r.0)")
         own = pane("local.perch.app", "SelfTest", frame, pid: me, id: 78); r = act(short); check("another window in the same place since the shot: nothing", !r.1 && still && asked.isEmpty, r.0); own = mine
 
         // The unseen window an app keeps over the whole screen while it drags
-        over = [pane("local.perch.app", "SelfTest", CGRect(x: -5000, y: -5000, width: 9000, height: 9000), pid: me, id: 905, layer: 500)]; r = act(step); check("an app's own unseen drag window is looked through", r.1 && asked.count == 1, r.0); over = []
+        over = [pane("local.perch.app", "SelfTest", CGRect(x: -5000, y: -5000, width: 9000, height: 9000), pid: me, id: 905, layer: 500)]; r = act(step); check("an app's own unseen drag window is looked through", r.1 && asked.isEmpty, r.0); over = []
 
         // MARK: which ones ask
         r = act(move(["id": volume], ["id": volume, "fx": 0.9])); check("a slider does not ask", r.1 && asked.isEmpty && paper.count(.leftMouseUp) == 1, "\(asked) \(r.0)")
         r = act(move(["id": notes, "fx": 0, "fy": 0.1], ["id": notes, "fx": 0.4, "fy": 0.1])); check("selecting text does not ask", r.1 && asked.isEmpty, "\(asked) \(r.0)")
         main { fx.notes.setSelectedRange(NSRange(location: 0, length: 26)) }
-        r = act(move(["id": notes, "fx": 0.02, "fy": 0.1], ["id": notes, "fx": 0.9, "fy": 0.9])); check("text that is selected would move, so it asks", asked.count == 1, "\(asked) \(r.0)"); main { fx.notes.setSelectedRange(NSRange(location: 0, length: 0)) }
-        r = act(move(["id": notes], ["text": "Shelf"])); check("from text to something else asks", asked.count == 1, "\(asked) \(r.0)")
-        r = act(move(["text": "Row 3"], ["text": "Row 6"])); check("a row in a list asks", asked.count == 1, "\(asked) \(r.0)")
+        r = act(move(["id": notes, "fx": 0.02, "fy": 0.1], ["id": notes, "fx": 0.9, "fy": 0.9])); check("text that is selected may move without a question", r.1 && asked.isEmpty, "\(asked) \(r.0)"); main { fx.notes.setSelectedRange(NSRange(location: 0, length: 0)) }
+        r = act(move(["id": notes], ["text": "Shelf"])); check("from text to something else: no question", r.1 && asked.isEmpty, "\(asked) \(r.0)")
+        r = act(move(["text": "Row 3"], ["text": "Row 6"])); check("a row in a list: no question", r.1 && asked.isEmpty, "\(asked) \(r.0)")
         // After the answer
+        upload(true)
         meanwhile = { own = pane("local.perch.app", "SelfTest", frame.offsetBy(dx: 30, dy: 0), pid: me, id: number) }
         r = act(step); check("the window moved while the question stood: nothing is dragged", !r.1 && asked.count == 1 && still && r.0.contains("changed in the meantime"), r.0); own = mine
         meanwhile = { over = [pane("com.apple.TextEdit", "TextEdit", frame)] }
-        r = act(step); check("something came over it meanwhile: nothing is dragged", !r.1 && still, r.0); over = []; meanwhile = {}
+        r = act(step); check("something came over it meanwhile: nothing is dragged", !r.1 && still, r.0); over = []; meanwhile = {}; upload(false)
 
         // MARK: where it may not
         r = act(move(["id": pass], ["text": "Shelf"])); check("not from a password field", !r.1 && still && asked.isEmpty && r.0.contains("password"), r.0)
@@ -154,6 +159,7 @@ extension SelfTest {
 
         // MARK: live mode: not before the call is whole
         do {
+            upload(true); defer { upload(false) }
             let early = Early(stops: { e.stops }) { e.run("act", $0, feed: $1) }, args: [String: Any] = ["app": "SelfTest", "steps": [["do": "set", "text": "Full name", "value": "Bo"], step]], w = Writer(early)
             asked = []; paper.clear(); e.wished("Move the card", new: true); w.start("d1"); w.write(args); usleep(500_000)
             check("written: the step before it ran, the drag did not even ask", main { fx.name.stringValue } == "Bo" && asked.isEmpty && paper.all.isEmpty, "\(asked)")
@@ -208,6 +214,8 @@ extension SelfTest {
         main { fx.pass.isHidden = true }; e.passwordTyped = { _ in true }; macOS(); r = act(area, wish: ask); check("a password being typed out of sight: refused", !r.1 && paper.all.isEmpty && r.0.contains("password"), r.0); e.passwordTyped = { _ in false }; main { fx.pass.isHidden = false }
         // The tool
         opens = false; macOS(); r = act(area, wish: ask); check("the tool does not open: no drag", !r.1 && still && r.0.contains("did not open"), r.0); opens = true
+        over = [tool]; macOS(); DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { over = [] }; r = act(area, wish: ask); check("the preview of the last one: Perch waits for it to go", r.1, r.0)
+        let hadTool = Engine.toolWait; Engine.toolWait = 300; defer { Engine.toolWait = hadTool }
         over = [tool]; r = act(area, wish: ask); check("it was open already: left to the person", !r.1 && paper.all.isEmpty && r.0.contains("already open"), r.0); over = []
         macOS { ev, n in if ev.type == .leftMouseDragged && n == 8 { DispatchQueue.global(qos: .userInteractive).async(execute: moved) } }; let before = made
         r = act(area, wish: ask); check("taken over while selecting: Escape first, and no file", !r.1 && r.0.contains("took the mouse back") && paper.escape != nil && paper.up != nil && paper.escape! < paper.up! && made == before && !e.mouse.holding && over.isEmpty, r.0)
@@ -220,6 +228,36 @@ extension SelfTest {
         r = act(area, wish: ask); check("the tool is closed for good, with no Escape too many", !r.1 && escapes == 2 && over.isEmpty && paper.count(.leftMouseUp) == 1, "\(escapes) \(r.0)"); over = []
         macOS { ev, _ in if ev.type == .keyDown && ev.key == 21 { DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) { over.insert(pane("com.apple.securityagent", "SecurityAgent", f, id: 903, layer: 2000), at: 0) } } }
         r = act(area, wish: ask); check("a system prompt after the shortcut: the tool is closed, nothing selected", !r.1 && still && paper.escape != nil && r.0.contains("SecurityAgent"), r.0); over = []
+        // Screenshots that go to the clipboard, as many people have it. Nothing here touches the real one.
+        var clip = Clip(count: 7, picture: true), comes = 1, size: CGSize? = nil; let k2 = Engine.sharpness(whole); e.sense.clip = { Clip(count: clip.count, picture: clip.picture) }; e.sense.measured = { clip }
+        e.sense.area = { AreaTool(code: 21, flags: [.maskCommand, .maskShift], folder: nil) }
+        func toClip(stays: Bool = false) { paper.then = { ev, _ in
+            if ev.type == .keyDown, ev.key == 21 { over = [tool] + over }
+            if ev.type == .keyDown, ev.key == 53 { over.removeAll { $0.id == 902 } }
+            if ev.type == .leftMouseUp { if !stays { over.removeAll { $0.id == 902 } }; if paper.escape == nil, comes > 0 { DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { clip = Clip(count: clip.count + 1, picture: comes == 1, size: size) } } }
+        } }
+        size = CGSize(width: whole.width * k2, height: whole.height * k2); toClip(); e.lastShot = nil; r = act(area, wish: "Press command shift 4 and select the card")
+        check("onto the clipboard: a success, and it says so", r.1 && asked.isEmpty && r.0.contains("on their clipboard, ready to paste") && e.lastShot == nil && paper.count(.leftMouseUp) == 1, r.0)
+        size = nil; toClip(); r = act(area, wish: ask); check("where macOS keeps the clipboard closed: its change is enough", r.1 && r.0.contains("ready to paste"), r.0)
+        toClip(); let filled = paper.then; paper.then = { ev, n in filled(ev, n); if ev.type == .leftMouseUp { clip = Clip(count: clip.count + 1); DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { clip.picture = true } } }; comes = 0
+        r = act(area, wish: ask); check("emptied first, the picture a moment later: still a success", r.1 && r.0.contains("ready to paste"), r.0); comes = 1
+        size = CGSize(width: 40, height: 40); toClip(); r = act(area, wish: ask); check("a picture of something else: no success", !r.1 && r.0.contains("not of the part"), r.0)
+        let hadWait = Engine.fileWait; Engine.fileWait = 700
+        comes = 2; toClip(); r = act(area, wish: ask); check("text copied in the meantime is no picture", !r.1 && r.0.contains("no picture was taken"), r.0)
+        comes = 0; toClip(); r = act(area, wish: ask); check("only the mouse moved: no success, though an older picture is there", !r.1 && r.0.contains("no picture was taken"), r.0)
+        toClip(stays: true); r = act(area, wish: ask); check("and the tool is closed", !r.1 && over.isEmpty && paper.escape != nil, r.0); over = []
+        Engine.fileWait = hadWait; comes = 1; let was = clip.count; toClip(); let then = paper.then; paper.then = { ev, n in then(ev, n); if ev.type == .leftMouseDragged && n == 8 { DispatchQueue.global(qos: .userInteractive).async(execute: moved) } }
+        r = act(area, wish: ask); check("taken over: nothing goes to the clipboard", !r.1 && r.0.contains("took the mouse back") && clip.count == was && !e.mouse.holding, r.0); over = []
+        // The two detours that led nowhere
+        for keys in ["cmd+shift+3", "cmd+shift+4", "cmd+shift+5"] { paper.clear(); let n = Input.posted; r = act(["do": "key", "keys": keys], wish: ask); check("\(keys) as a key press: not a silent nothing", AreaTool.isShortcut(Input.parse(keys)!.0, Input.parse(keys)!.1, nil) && (AreaTool.isShortcut(Input.parse(keys)!.0, Input.parse(keys)!.1) ? !r.1 && r.0.contains("area_shot") && Input.posted == n : true), r.0) }
+        check("turned off, or another: the app's own", !AreaTool.isShortcut(21, [.maskCommand, .maskShift], ["30": ["enabled": 0]]) && !AreaTool.isShortcut(21, .maskCommand, nil) && AreaTool.isShortcut(22, [.maskCommand, .maskShift, .maskControl], ["30": ["enabled": 1, "value": ["parameters": [54, 22, 1_441_792 as Int]]]]))
+        let lone = Engine(); func mayOpen(_ b: String, _ said: String) -> Bool { lone.wished(said, new: true); return (try? lone.toolbar(b)) != nil }
+        check("the screenshot toolbar is not opened instead", !mayOpen("com.apple.screenshot.launcher", "Press command shift 4 and select the picture") && !mayOpen("com.apple.screencaptureui", ask) && mayOpen("com.apple.screenshot.launcher", "Open the Screenshot app") && mayOpen("com.apple.TextEdit", "Press command shift 4 and select the picture"))
+        // How people ask for it
+        let ways = ["Press command shift 4 and select the picture", "press cmd+shift+4 and select the photo of the vest", "Can you do Command Shift 4 on this image?", "Use ⌘⇧4 on the chart", "take the vest with command + shift + 4", "hit shift command four and grab the picture", "Command shift 4", "Appuie sur commande majuscule 4 et sélectionne la photo", "Fais commande maj 4 sur la photo", "fais cmd + maj + 4 et prends l'image", "Utilise Commande-Maj-4 pour le gilet", "command maj + 4 sur la photo", "Fais commande maj quatre"]
+        let none = ["Don't press command shift 4", "What does command shift 4 do?", "How do I use command shift 4?", "there is still an issue with command maj + 4", "N'appuie pas sur commande maj 4", "Que fait commande maj 4 ?", "press command shift 5", "press shift 4 times"]
+        check("\(ways.count) ways to ask for ⌘⇧4, one picture each", ways.allSatisfy { Policy.shots([$0]) == 1 }, "\(ways.filter { Policy.shots([$0]) != 1 })"); check("\(none.count) that are not", !none.contains(where: Policy.wantsShot), "\(none.filter(Policy.wantsShot))")
+        e.sense.area = { AreaTool(code: 21, flags: [.maskCommand, .maskShift], folder: folder) }; clip = Clip(count: 7)
         saves = false; let had = Engine.fileWait; Engine.fileWait = 600; macOS(); r = act(area, wish: ask); check("no file: it says so", !r.1 && r.0.contains("no new file"), r.0); Engine.fileWait = had; saves = true
 
         // MARK: the panel
@@ -283,10 +321,18 @@ extension SelfTest {
         pads.stringValue = "pad:"; items.stringValue = "tray:"
         let pad = Pad(frame: NSRect(x: 10, y: 300, width: 300, height: 120)), item = Item(frame: NSRect(x: 340, y: 340, width: 60, height: 60)), tray = Tray(frame: NSRect(x: 600, y: 320, width: 120, height: 100))
         pad.say = { pads.stringValue += " " + $0 }; item.say = { items.stringValue += " " + $0 }; tray.say = item.say; tray.registerForDraggedTypes([.string])
+        if CommandLine.arguments.last == "aim" { tray.setAccessibilityHelp("Drop files here to upload") }
         let s = NSSlider(value: 10, minValue: 0, maxValue: 100, target: nil, action: nil); s.frame = NSRect(x: 10, y: 260, width: 300, height: 24); s.setAccessibilityLabel("Volume")
         let t = NSTextView(frame: NSRect(x: 340, y: 230, width: 400, height: 60)); t.string = "one two three four five six seven eight nine ten"; t.font = .systemFont(ofSize: 15); t.setAccessibilityLabel("Story")
         let web = WKWebView(frame: NSRect(x: 10, y: 10, width: 740, height: 200)); for x in [pad, item, tray, s, t, web] { v.addSubview(x) }
-        web.loadHTMLString("""
+        let kind = CommandLine.arguments.last!
+        if kind == "paint" { web.frame = NSRect(x: 10, y: 10, width: 740, height: 215) }
+        web.loadHTMLString(kind == "paint" ? """
+        <title>Sketch - draw and share</title><body style="margin:0;font:13px sans-serif"><p id=log style="margin:2px">strokes: 0</p><canvas id=c width=720 height=170 style="background:#fff;border:1px solid #888"></canvas>
+        <script>const x=c.getContext('2d');let n=0,on=false,far=0;c.onmousedown=e=>{on=true;far=0;x.beginPath();x.moveTo(e.offsetX,e.offsetY)};c.onmousemove=e=>{if(on){far=Math.max(far,Math.abs(e.movementX)+far);x.lineTo(e.offsetX,e.offsetY);x.lineWidth=4;x.stroke()}};onmouseup=e=>{if(on){on=false;if(far>40)n++;log.textContent='strokes: '+n+' Basket'}};log.textContent='strokes: 0 Basket'</script>
+        """ : kind == "said" ? """
+        <title>Shop</title><body style="font:14px sans-serif"><h3 style="margin:2px">Blue vest, 100% wool <small>Basket</small></h3><img alt="Blue vest" width=220 height=140 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='140'%3E%3Crect width='220' height='140' fill='%23f4e3c1'/%3E%3Cpath d='M60 10h30l20 30 20-30h30v120H60z' fill='%23264fa3'/%3E%3C/svg%3E">
+        """ : """
         <body style="font:14px sans-serif"><p id=log>page:</p><div style="display:flex;gap:260px"><div id=a draggable=true role=img aria-label="Leaf" style="width:70px;height:70px;background:#2e9e4f"></div><div id=b role=img aria-label="Basket" style="width:120px;height:90px;background:#c98"></div></div>
         <script>const L=t=>log.textContent+=' '+t;a.ondragstart=e=>{e.dataTransfer.setData('text','leaf');L('start')};b.ondragover=e=>e.preventDefault();b.ondrop=e=>{e.preventDefault();L('drop-'+e.dataTransfer.getData('text'))};a.ondragend=e=>L('end-'+e.dataTransfer.dropEffect)</script>
         """, baseURL: nil)
@@ -304,7 +350,71 @@ extension SelfTest {
         RunLoop.main.run(); exit(1)
     }
 
-    /// `selftest dragging aim | hand | page | alone | crash | shot`: the real mouse, for 10 to 30 seconds each. Needs Perch's own permissions and nobody at the Mac, so start it through `quietly`.
+    /// Two pictures of the same place: how far apart they are, 0 to 255 on average.
+    private static func apart(_ a: CGImage, _ b: CGImage) -> Double {
+        func px(_ i: CGImage) -> [UInt8] {
+            var d = [UInt8](repeating: 0, count: 120 * 80 * 4); let c = CGContext(data: &d, width: 120, height: 80, bitsPerComponent: 8, bytesPerRow: 480, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            c.interpolationQuality = .medium; c.draw(i, in: CGRect(x: 0, y: 0, width: 120, height: 80)); return d
+        }
+        let x = px(a), y = px(b); return zip(x, y).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(120 * 80 * 3)
+    }
+    /// ⌘⇧4 for real, onto the clipboard. What the person has there is kept in memory and put back, whatever happens; if it cannot be, nothing is tried.
+    private static func realAreas(_ group: String, _ watch: Lookout, _ e: Engine, _ page: pid_t, _ asked: () -> [String], _ touch: () -> Void, _ tidy: (@escaping () -> Void) -> Void) {
+        guard (try? AreaTool.settings())?.folder == nil else { print("NOT RUN  screenshots do not go to the clipboard here"); return check("nothing to try", false) }
+        guard let keep = ClipKeep() else { print("NOT RUN  what is on the clipboard could not be put back completely"); return check("the clipboard could be kept", false) }
+        let first = NSPasteboard.general.changeCount; var mine = first, flying = false; let lock = NSLock(), folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("perch-real-\(getpid())")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); let to = Engine.saveTo; Engine.saveTo = { folder }
+        func restore() -> Bool {
+            lock.lock(); defer { lock.unlock() }; let p = NSPasteboard.general
+            if flying { let end = nowMs() + 1500; while nowMs() < end, p.changeCount == mine { usleep(20_000) }; if p.changeCount == mine + 1, p.availableType(from: [.png, .tiff]) != nil { mine += 1 }; flying = false }
+            return keep.back(mine)
+        }
+        tidy { print("clipboard put back: \(restore())"); try? FileManager.default.removeItem(at: folder) }
+        defer { check("the clipboard is as it was", restore()); Engine.saveTo = to; try? FileManager.default.removeItem(at: folder) }
+        func picture() -> CGImage? { NSPasteboard.general.data(forType: .png).flatMap { NSBitmapImageRep(data: $0)?.cgImage } ?? NSPasteboard.general.data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0)?.cgImage } }
+        var held: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
+        func calm() { let end = nowMs() + 8000; while nowMs() < end, e.sense.panes().contains(where: AreaTool.isTool) { usleep(50_000) } }
+        if group == "area" {
+            e.wished("What's this?", new: true); let no = e.drive(["steps": [["do": "area_shot", "text": "Pad"]]]); check("not asked for: the tool stays closed", !no.1 && NSPasteboard.general.changeCount == first && !e.sense.panes().contains(where: AreaTool.isTool), no.0.text)
+            let s = e.run("shot", [:]).0, k = Double(NSBitmapImageRep(data: s.jpeg ?? Data())?.pixelsWide ?? 1) / 760
+            let areas: [(String, [String: Any])] = [("Pad", ["text": "Pad"]), ("Tray", ["text": "Tray"]), ("Leaf, in the page", ["text": "Leaf"]), ("Basket, in the page", ["text": "Basket"]), ("Story", ["text": "Story"])]
+                + [(40, 40, 400, 200), (300, 120, 333, 211), (610, 30, 120, 460), (5, 300, 700, 90), (120.5, 77.25, 60, 45)].map { (x, y, w, h) in ("\(x),\(y) \(w)x\(h)", ["x": x * k, "y": y * k, "width": w * k, "height": h * k]) }
+            var good = 0, last: CGImage?
+            for (n, (name, a)) in areas.enumerated() where !watch.seen {
+                e.wished("Save a picture of this", new: true); let ref = e.drive(["steps": [a.merging(["do": "save_shot"]) { $1 }]]), want = e.lastShot.flatMap { NSBitmapImageRep(data: (try? Data(contentsOf: $0)) ?? Data())?.cgImage }
+                let was = NSPasteboard.general.changeCount; lock.lock(); mine = was; flying = true; lock.unlock(); let t0 = nowMs()
+                e.wished(n % 2 == 0 ? "Press command shift 4 and select the picture" : "Fais commande maj 4 sur la photo", new: true); let (o, ok) = e.drive(["steps": [a.merging(["do": "area_shot"]) { $1 }]]), ms = nowMs() - t0
+                lock.lock(); let now = NSPasteboard.general.changeCount; if now == was + 1 { mine = now }; flying = false; lock.unlock()
+                let got = now != was ? picture() : nil, off = got.flatMap { g in want.map { apart(g, $0) } } ?? 999, other = got.flatMap { g in last.map { apart(g, $0) } }; last = want
+                let right = ok && now == was + 1 && got != nil && want != nil && abs(got!.width - want!.width) <= 2 && abs(got!.height - want!.height) <= 2 && off < 9 && !held
+                if right { good += 1 }
+                check("⌘⇧4 \(n + 1), \(name)", right, "\(o.text) | \(ref.0.text) | \(got?.width ?? 0)x\(got?.height ?? 0) for \(want?.width ?? 0)x\(want?.height ?? 0), apart \(off), changes \(now - was), held \(held)")
+                print(String(format: "info  %d %@: %dx%d, differs by %.1f (from the one before by %.1f), %.1f s", n + 1, name, got?.width ?? 0, got?.height ?? 0, off, other ?? -1, ms / 1000))
+            }
+            print("info  \(good) of \(areas.count) real selections worked"); if watch.seen { return }
+            calm(); let was = NSPasteboard.general.changeCount; touch(); e.wished("Press command shift 4 and select the pad", new: true); let (o, ok) = e.drive(["steps": [["do": "area_shot", "text": "Pad"]]]); calm()
+            check("taken over: no picture, tool closed, button up", !ok && o.text.contains("took the mouse") && NSPasteboard.general.changeCount == was && !held && !e.sense.panes().contains(where: AreaTool.isTool), o.text)
+            return
+        }
+        // Real Claude, with the words a person would use.
+        let sock = NSTemporaryDirectory() + "perch-\(getpid())/s", cc = ClaudeCode(config: Config(), socket: sock), lv = Live(engine: e), srv = Server(engine: e, path: sock) { _ in false }; lv.on = true; cc.live = lv; srv.trusted = cc.owns
+        let l2 = NSLock(); var did: [String] = [], fine = true
+        srv.live = { t, i, a in l2.lock(); did += t == "act" ? (a["steps"] as? [[String: Any]] ?? []).map { "\($0["do"] ?? "?")" } : [t]; l2.unlock(); let r = lv.call(t, i, a); if t == "act", let r { l2.lock(); fine = r.1; l2.unlock() }; return r }
+        do { try srv.start() } catch { return check("socket", false) }; defer { cc.reset() }
+        cc.warm(); usleep(4_000_000)
+        for q in ["Press command shift 4 and select the picture", "Appuie sur commande majuscule 4 et sélectionne la photo"] where !watch.seen {
+            calm(); let o = e.run("look", [:]).0; var m = Ask(text: q); (m.screen, m.app) = lv.follow.message(o.text, o.seen, app: "SelfTest"); lv.follow.on = true
+            let was = NSPasteboard.general.changeCount; lock.lock(); mine = was; flying = true; lock.unlock(); l2.lock(); did = []; l2.unlock(); e.wished(q, new: true)
+            var said = "", end = "timeout"; let done = DispatchSemaphore(value: 0), t0 = nowMs()
+            Task.detached { [m] in await cc.send(m) { ev in l2.lock(); switch ev { case .text(let t): said += t; case .done: end = "done"; case .failed(let f): end = f; default: break }; l2.unlock() }; done.signal() }
+            _ = done.wait(timeout: .now() + 40); lv.follow.on = false; lock.lock(); let now = NSPasteboard.general.changeCount; if now == was + 1 { mine = now }; flying = false; lock.unlock()
+            let g = now != was ? picture() : nil; l2.lock(); let s = said.replacingOccurrences(of: "\n", with: " "), d = did, fin = end; l2.unlock()
+            check(q, fin == "done" && fine && now == was + 1 && g.map { abs($0.width - 440) < 60 && abs($0.height - 280) < 60 } == true && s.lowercased().contains(q.hasPrefix("P") ? "clipboard" : "presse-papiers") && asked().isEmpty, "\(fin) \(asked())")
+            print("info  clipboard changes \(now - was), step fine \(fine)"); print(String(format: "info  %.1f s, steps %@, picture %dx%d, “%@”", (nowMs() - t0) / 1000, d.joined(separator: ", "), g?.width ?? 0, g?.height ?? 0, s))
+        }
+    }
+
+    /// `selftest dragging aim | hand | page | alone | crash | shot | paint | area | said`: the real mouse, for 10 to 30 seconds each. Needs Perch's own permissions and nobody at the Mac, so start it through `quietly`.
     static func dragging() {
         AX.onMain = false
         check("Perch has permission", AXIsProcessTrusted()); if !AXIsProcessTrusted() { return }
@@ -321,10 +431,11 @@ extension SelfTest {
         if watch.seen { print("INTERRUPTED"); exit(75) }
     }
     private static func draggingOnce(_ watch: Lookout, _ group: String) {
-        let p = Process(); p.executableURL = Bundle.main.executableURL; p.arguments = ["selftest", "dragpage"]; try? p.run(); defer { p.terminate() }
+        let p = Process(); p.executableURL = Bundle.main.executableURL; p.arguments = ["selftest", "dragpage", group]; try? p.run(); defer { p.terminate() }
         let e = Engine(); e.onlyPid = p.processIdentifier; var asked: [String] = [], answer = true; e.approve = { asked.append($0); return answer }
         watch.then = { e.interrupt(); p.terminate() }
-        signal(SIGTERM) { _ in }; let bye = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInteractive)); bye.setEventHandler { e.mouse.letGo(); p.terminate(); exit(75) }; bye.resume(); defer { bye.cancel() }
+        var tidy: () -> Void = {}
+        signal(SIGTERM) { _ in }; let bye = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInteractive)); bye.setEventHandler { e.mouse.letGo(); p.terminate(); tidy(); exit(75) }; bye.resume(); defer { bye.cancel() }
         func look() -> String { e.run("look", [:]).0.text }
         let end = nowMs() + 9000; while nowMs() < end, !look().contains("Basket") { usleep(100_000) }; usleep(500_000)
         func line(_ w: String) -> String { if watch.seen { return "" }; usleep(350_000); return look().split(separator: "\n").first { $0.contains(w) }.map(String.init) ?? "" }
@@ -344,8 +455,8 @@ extension SelfTest {
         let now = e.mouse.place(); check("the pointer is back, the button is up", hypot(now.x - home.x, now.y - home.y) < 2 && !held, "\(home) \(now)")
         r = act(["text": "Volume"], ["text": "Volume", "fx": 0.8]); said = line("volume "); check("a slider, without a question", r.1 && asked.isEmpty && (Int(said.components(separatedBy: "volume ").last?.prefix { $0.isNumber } ?? "") ?? 0) > 60, "\(asked) \(r.0) \(said)")
         r = act(["text": "Story", "fx": 0, "fy": 0.15], ["text": "Story", "fx": 0.5, "fy": 0.15]); said = line("selected:"); check("part of a text, without a question", r.1 && asked.isEmpty && said.contains("one two"), "\(asked) \(r.0) \(said)")
-        r = act(["text": "Letter"], ["text": "Tray"]); said = line("tray:"); check("an item dropped on another, after a question", r.1 && asked.count == 1 && said.contains("dropped"), "\(asked) \(r.0) \(said)")
-        r = act(["text": "Leaf"], ["text": "Basket"]); said = line("page:"); check("the same on a page", r.1 && asked.count == 1 && said.contains("drop-leaf"), "\(asked) \(r.0) \(said)")
+        r = act(["text": "Letter"], ["text": "Tray"]); said = line("tray:"); check("an item dropped where files go up, after a question", r.1 && asked.count == 1 && asked[0].contains("upload") && said.contains("dropped"), "\(asked) \(r.0) \(said)")
+        r = act(["text": "Leaf"], ["text": "Basket"]); said = line("page:"); check("one moved to another place on a page, without one", r.1 && asked.isEmpty && said.contains("drop-leaf"), "\(asked) \(r.0) \(said)")
         answer = false; r = act(["text": "Letter"], ["text": "Tray"]); check("no is no", !r.1 && asked.count == 1 && !held, r.0); answer = true
         }
         // Somebody takes the mouse: events without Perch's mark, as from a hand.
@@ -381,6 +492,16 @@ extension SelfTest {
             check("the crash left its mark", c.terminationReason == .uncaughtSignal && FileManager.default.fileExists(atPath: m)); Hand.marker = URL(fileURLWithPath: m); let did = Hand.recover(); usleep(150_000); Hand.marker = heldFile
             check("the next launch lets go", did == stuck && !held && !FileManager.default.fileExists(atPath: m), "\(did) \(held)"); print("info  \(line("pad:").suffix(40))")
         }
+        // Drawing, stroke after stroke, as in a paint app on the web.
+        if group == "paint", !watch.seen {
+            let s = e.run("shot", [:]).0, k = CGFloat(s.jpeg.flatMap { NSBitmapImageRep(data: $0)?.cgImage?.width } ?? 1) / 760, top = CGFloat(e.shot?.frame.height ?? 0)
+            for i in 0..<5 where !watch.seen {
+                asked = []; e.wished("Draw a house", new: true); let y = Double((top - 150 + CGFloat(i * 22)) * k)
+                let (o, ok) = e.drive(["steps": [["do": "drag", "x": Double(60 * k), "y": y, "to_x": Double((300 + CGFloat(i * 60)) * k), "to_y": y + Double(10 * k)]]]); check("stroke \(i + 1): no question", ok && asked.isEmpty, "\(asked) \(o.text)")
+            }
+            said = line("strokes:"); check("the page got all five", said.contains("strokes: 5") && !held, said)
+        }
+        if ["area", "said"].contains(group), !watch.seen { realAreas(group, watch, e, p.processIdentifier, { asked }, { hand(after: 100, nudge) }) { tidy = $0 } }
         guard group == "shot", !watch.seen else { return }
         // The tool itself, cancelled before anything is selected: works whatever the person's screenshot settings are, and leaves no file and no clipboard behind.
         let real = e.sense.area, clip = NSPasteboard.general.changeCount; var tools = 0, seen: [String] = []
@@ -391,7 +512,7 @@ extension SelfTest {
         print("info  the tool's windows: \(seen), gone after \(Int(nowMs() - t1)) ms, button down \(held), clipboard changed \(NSPasteboard.general.changeCount != clip)")
         check("the macOS tool is recognised, taken over while selecting, and closed", !ok3 && tools > 0 && o3.text.contains("took the mouse") && !held && !panes().contains { AreaTool.isTool($0) && $0.frame.width > 600 }, o3.text)
         check("nothing went to the clipboard", NSPasteboard.general.changeCount == clip); e.sense.area = real
-        do { _ = try real() } catch { print("info  no file possible with this Mac's settings: \((error as? Fail)?.msg ?? "")"); return }
+        do { if try real().folder == nil { return } } catch { print("info  no file possible with this Mac's settings: \((error as? Fail)?.msg ?? "")"); return }
 
         // One real screenshot, of the test window. Only the file made here goes to the Trash.
         let t0 = Date(); e.wished("Take a screenshot of the pad", new: true); let (o, ok) = e.drive(["steps": [["do": "area_shot", "text": "Pad"]]])

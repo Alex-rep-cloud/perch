@@ -60,8 +60,10 @@ enum SelfTest {
         if part == "claudepage" { claudePage(CommandLine.arguments[3]) }
         if part == "sightpage" { sightPage() }
         if part == "dragpage" { dragPage() }
+        if part == "chatpage" { chatPage() }
         if part == "dragcrash" { dragCrash() }
         if part == "quietly" { quietly() }
+        if part == "clipkinds" { print("access \(NSPasteboard.general.accessBehavior.rawValue), \(NSPasteboard.general.types?.map(\.rawValue) ?? [])"); exit(0) }
         if part == "letgo" { Hand.marker = heldFile; try? Data("\(Hand().place().x) \(Hand().place().y)".utf8).write(to: heldFile); print("let go: \(Hand.recover())"); usleep(200_000); print("still down: \(CGEventSource.buttonState(.combinedSessionState, button: .left))"); exit(0) }
         if part == "early" { early() }
         if part == "phrases" { phrases() }
@@ -75,7 +77,7 @@ enum SelfTest {
             print("NOT RUN  \(part): the screen is locked. Perch refuses while locked: \(!ok && o.text.contains("locked") ? "ok" : "FAIL")"); exit(4)
         }
         AX.onMain = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing", "trying"].contains(part) ? 160 : part.hasPrefix("drag") ? 150 : ["picture", "pointing", "web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing", "trying"].contains(part) ? 160 : part.hasPrefix("drag") ? 150 : ["picture", "pointing", "web", "webchat", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let fx = Fixture()
@@ -111,8 +113,10 @@ enum SelfTest {
         if part == "switch" { voiceSwitch() }
         if part == "box" { box(fx) }
         if part == "web" { web() }
+        if part == "webchat" { webChat() }
         if part == "sight" { sight(fx) }
         if part == "drag" { drag(fx) }
+        if part == "kept" { kept(fx) }
         if part == "keep" { keep(fx) }
         if part == "dragging" { dragging() }
         if part == "picture" { picture() }

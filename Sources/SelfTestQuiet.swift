@@ -2,6 +2,28 @@ import AppKit
 
 /// Tests that show a window, take the focus or use the mouse, only while nobody is at the Mac.
 extension SelfTest {
+    /// What the person has on the clipboard, in memory only, while a test needs the clipboard. Nil when a part of it cannot be kept, as with a file another app still has to deliver.
+    final class ClipKeep {
+        private var items: [[(NSPasteboard.PasteboardType, Data)]] = []; private var mine: Int; private let lock = NSLock()
+        static var free: Bool { NSPasteboard.general.accessBehavior == .alwaysAllow }
+        init?() {
+            let p = NSPasteboard.general; mine = p.changeCount; guard Self.free else { return nil }
+            for i in p.pasteboardItems ?? [] {
+                var one: [(NSPasteboard.PasteboardType, Data)] = []
+                for t in i.types { guard !t.rawValue.contains("promise"), let d = i.data(forType: t) else { return nil }; one.append((t, d)) }
+                items.append(one)
+            }
+            if mine != p.changeCount || (items.isEmpty && !(p.types ?? []).isEmpty) { return nil }
+        }
+        var untouched: Bool { NSPasteboard.general.changeCount == mine }
+        /// Puts it back, if what is there now is the test's: `count` as the test saw it. True when every kind of data is there again, byte for byte.
+        @discardableResult func back(_ count: Int) -> Bool {
+            lock.lock(); defer { lock.unlock() }; let p = NSPasteboard.general; if p.changeCount == mine { return true }; guard p.changeCount == count else { return false }
+            p.clearContents(); if !items.isEmpty { p.writeObjects(items.map { one in let i = NSPasteboardItem(); for (t, d) in one { i.setData(d, forType: t) }; return i }) }
+            mine = p.changeCount
+            return (p.pasteboardItems ?? []).count == items.count && zip(p.pasteboardItems ?? [], items).allSatisfy { i, one in one.allSatisfy { i.data(forType: $0.0) == $0.1 } }
+        }
+    }
     /// Where a test notes that it holds the button, so that it never stays down when the test is stopped.
     static let heldFile = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("perch-test-held")
     /// Notices a real hand: events that come from no program.
