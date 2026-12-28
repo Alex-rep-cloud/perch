@@ -6,6 +6,12 @@ enum Instant {
     struct Command {
         let steps: [[String: Any]], said: String
         var browser = false, scroll = false
+        private var kind: String { steps.count == 1 ? steps[0]["do"] as? String ?? "" : "" }
+        var opens: Bool { kind == "open" }
+        /// Loses nothing and is easily put right, so it may run before the sentence is over: opening an app, scrolling, and tabs in a browser.
+        var harmless: Bool { opens || scroll || (browser && kind == "key" && ["ctrl+tab", "ctrl+shift+tab", "cmd+t"].contains(steps[0]["keys"] as? String ?? "")) }
+        /// "Scroll down" is often followed by how far.
+        var grows: Bool { scroll && ["Scrolled down", "Scrolled up"].contains(said) }
     }
 
     private static let lead = try! NSRegularExpression(pattern: "^(?:please|can you|could you|would you|will you|s'il te plait|s'il vous plait|stp|svp|peux tu|tu peux|pourrais tu|pouvez vous|vous pouvez|pourriez vous|est ce que tu peux|est ce que vous pouvez) ")
@@ -87,9 +93,21 @@ enum Instant {
         }
         known = (stamp, ids); return ids
     }
+    /// "Open Notes" may be the start of "open Notes Plus": another installed app's name begins with this one.
+    static func goesOn(_ request: String) -> Bool {
+        guard let s = plain(request), let m = opening.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let r = Range(m.range(at: 1), in: s) else { return false }
+        return apps().keys.contains { $0.hasPrefix(s[r] + " ") }
+    }
     /// Ahead of the first request, so that nobody waits for it.
     static func warm() { DispatchQueue.global(qos: .utility).async { _ = apps() } }
 
+    /// As `installed`, also when the speech model writes one word as two: "text edit". Only where the exact name fits no app.
+    static func loosely(_ name: String) -> String? {
+        if let id = installed(name) { return id }
+        let n = name.filter { $0 != " " }, all = apps(); if all[name] != nil { return nil }
+        let ids = all.reduce(into: Set<String>()) { if $1.key.filter({ $0 != " " }) == n { $0.formUnion($1.value) } }
+        return ids.count == 1 && ids.first != "" ? ids.first : nil
+    }
     /// Exact names only. Two different apps with one name: nil, so Claude can ask.
     static func installed(_ name: String) -> String? {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.localizedName.map(fold) == name }.compactMap(\.bundleIdentifier)

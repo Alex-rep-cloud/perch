@@ -254,6 +254,7 @@ final class Engine {
     private func act(_ a: [String: Any], _ feed: Feed? = nil, _ traced: Bool = false) throws -> (Output, Bool) {
         guard let steps = a["steps"] as? [[String: Any]], !steps.isEmpty else { throw Fail("steps must be a non-empty list") }
         stopLock.lock(); batchBreaks = a["since"] as? Int ?? breaks; stopLock.unlock()
+        unasked = a["unasked"] as? Bool == true; defer { unasked = false }
         if steps.count > 40 { throw Fail("At most 40 steps per call.") }
         var app = a["app"] as? String, log: [String] = [], failed: Fail?, t: Target?, began = nowMs(), spent = 0.0
         // Pin the app now: if the front app changes halfway, later steps must not land in it.
@@ -485,7 +486,10 @@ final class Engine {
     }
 
     /// `e`: the control concerned. `sends`: it sends a message, so say to whom and what, as far as the window tells.
+    /// Set while a step runs before the person has finished speaking: what needs a question is then not done.
+    private var unasked = false
     func ask(_ question: String, _ e: AXUIElement? = nil, sends: Bool = false, _ t: Target? = nil, lines: [String] = [], message whole: String? = nil) throws {
+        if unasked { throw Fail("it needs the user's approval", refused: true) }
         about = (e.flatMap(AX.frame), sends ? t.map(message) ?? [] : lines, whole)
         cue?(Cue(kind: .ask, frame: about.frame))
         questions += 1

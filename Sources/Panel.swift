@@ -23,9 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var hearing = false, acting = false, asking = false, control: CGRect?, answerFrom = 0, partial = "", cutOff = (word: "", at: 0.0), escape: EventHotKeyRef?
     static let boxWidth: CGFloat = 380, answerHeight: CGFloat = 220
     // Instant commands: `quick` while one runs, `later` what was said meanwhile, `stale` when the screen may differ from what was read.
-    private var quick = false, later: [String] = [], stale = false, stops = 0
+    private var quick = false, later: [(text: String, flow: Flow?)] = [], stale = false, stops = 0
     private var lastScroll: (command: Instant.Command, at: Double, app: String)?
     private var busy: Bool { task != nil || quick }
+    // Acting while the person speaks: the sentence being said, and the one before it when its final words are still to come.
+    private var speaking = Config.load().speaking, flow: Flow?, past: Flow?, leads: [String] = []
+    private lazy var perform: ([String: Any]) -> (Output, Bool) = { [engine] in engine.run("act", $0) }
     private lazy var live = Live(engine: engine)
     private var screenSeen: Seen?          // the reading `screen` was made from
     // Pictures: where the pointer was when the key went down, and the button shown while the permission is missing.
@@ -115,12 +118,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let l = NSMenuItem(title: "Live mode (prototype)", action: #selector(toggleLive), keyEquivalent: ""); l.target = self; l.state = Config.load().live ? .on : .off; m.addItem(l)
             if live.on, !live.lines.isEmpty { let t = NSMenuItem(title: "Live mode: last times", action: nil, keyEquivalent: ""), s = NSMenu(); live.lines.forEach { s.addItem(withTitle: $0, action: nil, keyEquivalent: "") }; t.submenu = s; m.addItem(t) }
         }
+        let s = NSMenuItem(title: "Act while I speak (prototype)", action: #selector(toggleSpeaking), keyEquivalent: ""); s.target = self; s.state = speaking ? .on : .off; m.addItem(s)
+        if speaking, !leads.isEmpty { let t = NSMenuItem(title: "Act while I speak: last times", action: nil, keyEquivalent: ""), s = NSMenu(); leads.reversed().forEach { s.addItem(withTitle: $0, action: nil, keyEquivalent: "") }; t.submenu = s; m.addItem(t) }
         add("App limits…", #selector(openPolicy))
         m.addItem(.separator())
         add("Quit Perch", #selector(quit))
         status.menu = m
     }
     @objc private func toggleFeather() { Config.save("feather", Config.load().feather ? "off" : "on"); showFeather(); buildMenu() }
+    @objc private func toggleSpeaking() { speaking.toggle(); Config.save("speaking", speaking ? "on" : "off"); flow = nil; past = nil; leads = []; report("Act while I speak: \(speaking ? "on" : "off")"); buildMenu() }
     @objc private func toggleLive() { Config.save("live", Config.load().live ? "off" : "on"); setLive(); buildMenu() }
     /// As config.json says, once nothing runs. Claude Code gets its instructions when it starts, so it starts anew, and the conversation with it.
     private func setLive(quiet: Bool = false) {
@@ -374,6 +380,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     func speak(_ t: String) { heard(.sentence(t), nowMs()) }
     func half(_ t: String) { heard(.partial(t), nowMs()) }
     func first(_ t: String) { firstHeard(t) }
+    func begins() { heard(.began, nowMs()) }
+    func actEarly(_ on: Bool, _ f: (([String: Any]) -> (Output, Bool))? = nil) { speaking = on; flow = nil; past = nil; leads = []; if let f { perform = f } }
+    var early: [String] { leads }
     func type(_ t: String) { field.stringValue = t; submit() }
     var listening: Bool { talking }
     var shownText: String { output.string }
@@ -576,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     private func endTalk(hide: Bool) {
         guard talking else { return }
-        talking = false; idleTimer?.invalidate(); idleTimer = nil; pointer.stop()
+        talking = false; flow = nil; past = nil; idleTimer?.invalidate(); idleTimer = nil; pointer.stop()
         field.placeholderString = Config.load().wake ? "Say “Perch”, tap ⌥Space, or type" : "Tap ⌥Space to talk, or type"
         if hide { panel.orderOut(nil) }
         mood(); standby()
@@ -585,64 +594,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func heard(_ e: Ear.Event, _ at: Double) {
         switch e {
         case .wake: if Config.load().voice != "off" { startTalk(byName: true) }
-        case .began: if talking { sentenceAt = at; stopSaid = false; if task == nil { readScreen(NSWorkspace.shared.frontmostApplication) } }
+        case .began: if talking { if flow != nil { past = flow; flow = nil }; sentenceAt = at; stopSaid = false; if task == nil { readScreen(NSWorkspace.shared.frontmostApplication) } }
         case .partial(let t):
             guard talking else { return }
-            lastHeard = nowMs(); hear(t); partial = t
+            lastHeard = nowMs(); partial = t; catchWords(t)
             // Acted on here, without waiting for the end of the sentence or for Claude. Only a moment, in case it becomes "stop listening".
             if busy && !stopSaid && Wake.isStop(t) { DispatchQueue.main.asyncAfter(deadline: .now() + (Wake.mayGoOn(t) ? 0.4 : 0)) { [weak self] in
                 guard let self, self.talking, self.busy, !self.stopSaid, self.partial == t else { return }
                 self.stopSaid = true; self.cutOff = (t, nowMs()); self.halt(); self.ear.cut()
             } }
         case .sentence(let t):
+            let f = said(by: t)
             guard talking else { return }
             lastHeard = nowMs(); partial = ""
             // "Stop" was acted on already, and the rest of "stop listening" came after it.
             if nowMs() - cutOff.at < 3000, Wake.farewell(cutOff.word + " " + t) == "" { cutOff.at = 0; endListening(""); return }
-            if let rest = Wake.farewell(t) { endListening(rest); return }
+            if let rest = Wake.farewell(t) { endListening(rest, f); return }
             if Wake.isStop(t) { if !stopSaid && busy { halt() }; return }
-            utter(t)
-        case .failed(let m): report(m, bad: true)
+            utter(t, f)
+        case .failed(let m): flow = nil; past = nil; report(m, bad: true)
         }
     }
 
     /// Closes the microphone once what else was asked is on its way. Work goes on, and its answer still shows.
-    private func endListening(_ rest: String) {
-        if Wake.isStop(rest) { if busy { halt() } } else if !rest.isEmpty { utter(rest) }
+    private func endListening(_ rest: String, _ f: Flow? = nil) {
+        if Wake.isStop(rest) { if busy { halt() } } else if !rest.isEmpty { utter(rest, f) }
         if rest.isEmpty { note("Not listening any more"); if !panel.isVisible { badge.tell("Not listening any more", for: 1.2) } }
         endTalk(hide: field.stringValue.isEmpty && !busy)
     }
     /// The first sentence after the key. Later ones come from the ear.
     private func firstHeard(_ t: String) {
-        if t.isEmpty { return }
-        if talking { heard(.sentence(t), nowMs()) }
-        else if let rest = Wake.farewell(t) { endListening(rest) }
-        else if Wake.isStop(t) && busy { halt() } else { utter(t) }
+        if t.isEmpty { flow = nil; past = nil; return }
+        if talking { heard(.sentence(t), nowMs()); return }
+        let f = said(by: t)
+        if let rest = Wake.farewell(t) { endListening(rest, f) }
+        else if Wake.isStop(t) && busy { halt() } else { utter(t, f) }
     }
 
     /// The words as they come in, on one line: under the box when it is open, else beside the icon.
     private func hear(_ t: String) { if panel.isVisible { note(t) } else { badge.tell(t) } }
 
     /// Stops the work but not the conversation.
-    private func halt() { stops += 1; later = []; engine.interrupt(); if task != nil { agent.interrupt() }; open.forEach { $0.1(false) }; report(talking ? "Stopped. Go on…" : "Stopped"); if featherOn && feather.state != .hidden { feather.fail("Stopped") } }
+    private func halt() { stops += 1; later = []; if let f = flow, quick || !f.done.isEmpty { f.dropped = true }; engine.interrupt(); if task != nil { agent.interrupt() }; open.forEach { $0.1(false) }; report(talking ? "Stopped. Go on…" : "Stopped"); if featherOn && feather.state != .hidden { feather.fail("Stopped") } }
 
     /// Something was said or typed: a new task, or more about the one that is running.
-    private func utter(_ text: String) {
+    private func utter(_ text: String, _ f: Flow? = nil) {
         // The box makes room at once and gives the keyboard back; it opens again only when asked.
         panel.orderOut(nil); badge.dismiss()
-        if quick { later.append(text); return }
+        if quick { later.append((text, f)); return }
         if task == nil {
+            if speaking || f != nil, sentence(f ?? Flow(), text) { return }
             let front = NSWorkspace.shared.frontmostApplication, id = pretend ?? front?.bundleIdentifier ?? ""
             let last = lastScroll.flatMap { nowMs() - $0.at < 15_000 && $0.app == id ? $0.command : nil }
             if let c = Instant.match(text, browser: Policy.isBrowser(id), last: last) { instant(c, text, id); return }
             if Sight.asks(text) { look(front, text); return }
             if stale { reread(front, then: text); return }
-        } else if Sight.asks(text) { look(NSWorkspace.shared.frontmostApplication, text); return }
-        tell(text)
+        } else if Sight.asks(text) { look(NSWorkspace.shared.frontmostApplication, text, did: f?.told); return }
+        tell(text, did: f?.told)
     }
 
     /// A question about what is on screen: the window goes with it, read and pictured now, so that Claude need not ask for it.
-    private func look(_ front: NSRunningApplication?, _ text: String) {
+    private func look(_ front: NSRunningApplication?, _ text: String, did: String? = nil) {
         // Pointing: during the sentence or just before it; while the key is held, by moving the pointer at all.
         let now = CGEvent(source: nil)?.location ?? .zero, at = talking ? pointer.place(since: sentenceAt - 2000) : pressSpot.flatMap { hypot(now.x - $0.x, now.y - $0.y) > 5 ? now : nil }
         pressSpot = nil; quick = true; note("You: \(text)"); mood()
@@ -654,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 self.quick = false; defer { self.mood() }
                 if self.stops == stopped {
                     self.stale = false; self.screenApp = s.app ?? front?.localizedName; self.screen = s.text; self.screenSeen = s.seen
-                    self.tell(text, s)
+                    self.tell(text, s, did: did)
                     if s.jpeg != nil { self.badge.picture(of: s.app ?? "the window") } else if !s.permit, let t = s.told { self.badge.tell(t) }
                 }
                 self.drain()
@@ -683,10 +695,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             }
         }
     }
-    private func drain() { while !quick, !later.isEmpty { utter(later.removeFirst()) } }
+    private func drain() { while !quick, !later.isEmpty { let n = later.removeFirst(); utter(n.text, n.flow) }; if let flow { advance(flow) } }
+
+    // MARK: acting while the person speaks
+
+    /// The words so far.
+    private func catchWords(_ t: String) {
+        guard speaking else { hear(t); return }
+        if flow == nil { flow = Flow(); Instant.warm() }
+        flow!.hear(t, nowMs()); hear(flow!.line); advance(flow!)
+    }
+    /// Whose final words these are: a new sentence can begin before the last one is written out in full.
+    private func said(by t: String) -> Flow? {
+        defer { past = nil }
+        if let p = past, p.fits(t) { return p }
+        defer { flow = nil }
+        return flow
+    }
+    private var frontId: String { pretend ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" }
+    private func recent(_ id: String) -> Instant.Command? { lastScroll.flatMap { nowMs() - $0.at < 15_000 && $0.app == id ? $0.command : nil } }
+
+    /// Runs the next phrase if it may run by now, else comes back when it might. Never while Claude works: then all that is said belongs to the task.
+    private func advance(_ f: Flow) {
+        guard flow === f, !busy, !engine.stopped else { return }
+        let id = frontId
+        switch f.due(nowMs(), browser: Policy.isBrowser(id), last: recent(id)) {
+        case .nothing: break
+        case .wait(let ms): DispatchQueue.main.asyncAfter(deadline: .now() + (ms + 5) / 1000) { [weak self, weak f] in if let f { self?.advance(f) } }
+        case .run(let c, let text): run(c, text, id, f)
+        }
+    }
+    /// The sentence is over. False: nothing in it is for here, so it goes the usual way.
+    private func sentence(_ f: Flow, _ text: String) -> Bool {
+        f.close(text)
+        if let first = f.done.first {
+            leads.append(String(format: "First action %.1f s before the sentence was complete (%d early)", (nowMs() - first.at) / 1000, f.done.count)); if leads.count > 8 { leads.removeFirst() }
+            if status != nil { buildMenu() }
+        } else if !f.matters || Instant.match(text, browser: Policy.isBrowser(frontId)) != nil { return false }
+        return go(f)
+    }
+    private func go(_ f: Flow) -> Bool {
+        if f.dropped { report("Stopped"); return true }
+        let id = frontId
+        switch f.next(browser: Policy.isBrowser(id), last: recent(id)) {
+        case .run(let c, let text): run(c, text, id, f)
+        case .finished: note(f.summary); if !panel.isVisible { badge.tell("✓ " + f.summary, for: 1.6) }
+        case .failed(let m):
+            let said = (f.done.isEmpty ? "" : f.summary + ". ") + "Not done: " + m
+            note(said); answer(said); if !panel.isVisible { badge.say(said) }; if !talking { badge.leave(.failed) }
+        case .ask:
+            guard let did = f.told else { return false }
+            let front = NSWorkspace.shared.frontmostApplication
+            if Sight.asks(f.heard) { look(front, f.heard, did: did) } else if stale || screen == nil { reread(front, then: f.heard, did: did) } else { tell(f.heard, did: did) }
+        }
+        return true
+    }
+    /// One phrase, through the engine like everything else. Before the sentence is over it may not raise a question.
+    private func run(_ c: Instant.Command, _ text: String, _ id: String, _ f: Flow) {
+        quick = true; if f.done.isEmpty { answer("") }; mood()
+        let since = engine.stops, stopped = stops, args: [String: Any] = ["app": id, "steps": c.steps, "since": since, "unasked": !f.over], perform = perform
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            let (o, ok) = perform(args)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.quick = false; self.control = nil; self.acting = false; self.asking = false; self.stale = true; self.screen = nil; self.sentScreen = ""; self.lastHeard = nowMs()
+                defer { self.mood(); self.drain() }
+                if self.stops != stopped { f.dropped = true; return }           // "Stopped" is already on screen
+                if ok { f.did(text, c, nowMs()); if c.scroll { self.lastScroll = (c, nowMs(), id) } } else { f.failed(o.fail?.msg ?? o.text, unresolved: o.fail?.unresolved == true) }
+                if f.over { _ = self.go(f); return }
+                self.hear(f.line)
+                if ok { self.readScreen(NSWorkspace.shared.frontmostApplication) }       // so that Claude has it the moment the sentence ends
+            }
+        }
+    }
 
     /// Something moved since the screen was read, so read it again before Claude gets the request.
-    private func reread(_ front: NSRunningApplication?, then text: String) {
+    private func reread(_ front: NSRunningApplication?, then text: String, did: String? = nil) {
         quick = true; note("You: \(text)"); mood()
         let stopped = stops, args: [String: Any] = front?.bundleIdentifier.map { ["app": $0] } ?? [:]
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
@@ -694,13 +778,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             let (o, ok) = self.engine.run("look", args)
             DispatchQueue.main.async {
                 self.quick = false; defer { self.mood() }
-                if self.stops == stopped { self.stale = false; self.screenApp = front?.localizedName; self.screen = ok ? o.text : nil; self.screenSeen = o.seen; self.tell(text) }
+                if self.stops == stopped { self.stale = false; self.screenApp = front?.localizedName; self.screen = ok ? o.text : nil; self.screenSeen = o.seen; self.tell(text, did: did) }
                 self.drain()
             }
         }
     }
 
-    private func tell(_ text: String, _ sight: Sight? = nil) {
+    private func tell(_ text: String, _ sight: Sight? = nil, did: String? = nil) {
         if task == nil { setLive(); took = false; engine.lastShot = nil }
         engine.wished(text, new: task == nil)
         let shown = talking ? pointer.collect(sentence: sentenceAt) : (nil, false)
@@ -709,14 +793,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let fresh = sight != nil || !talking || head != sentScreen || shown.1
         var m = Ask(text: text, screen: fresh ? screen : nil, app: screenApp, shown: shown.0)
         if live.on { (m.screen, m.app) = live.follow.message(screen, screen == nil ? nil : screenSeen, app: screenApp) }       // only what Claude has not seen
-        m.sight = sight?.note; m.picture = sight?.jpeg
+        m.sight = sight?.note; m.picture = sight?.jpeg; m.did = did
         if sight != nil || task == nil { plea = sight?.permit == true ? sight?.told : nil; permit.isHidden = plea == nil; if task != nil { resize() } }
         if screen != nil { sentScreen = head }
         screen = nil
         note("You: \(text)")
         if task != nil {
             // It ended this very moment: a request of its own then, with the screen as it is by that time.
-            if !agent.say(m) { live.follow.forget(); later.append(text) }
+            if !agent.say(m) { live.follow.forget(); later.append((text, nil)) }
             return
         }
         answer(""); answerFrom = 0
@@ -786,7 +870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         voice.start(language: language, hints: hints()) { e in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if case .text(let t) = e { self.hear(t); self.lastHeard = nowMs(); return }
+                if case .text(let t) = e { self.catchWords(t); self.lastHeard = nowMs(); return }
                 self.ear.muted = false; self.heardOut()
                 if !self.talking { self.field.placeholderString = "Tap ⌥Space to talk, or type" }
                 switch e {
@@ -809,7 +893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if let e = escape { UnregisterEventHotKey(e); escape = nil }
         if on && !Self.testing { RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: 0x50524348, id: 3), GetApplicationEventTarget(), 0, &escape) }
     }
-    private func giveUp() { voice.cancel(); ear.muted = false; hearing = false; catchEscape(false); if talking { endTalk(hide: false) }; badge.hide(); mood() }
+    private func giveUp() { flow = nil; past = nil; voice.cancel(); ear.muted = false; hearing = false; catchEscape(false); if talking { endTalk(hide: false) }; badge.hide(); mood() }
 
     /// Typing takes over from talking.
     func controlTextDidChange(_: Notification) { if voice.listening { voice.cancel(); ear.muted = false; heardOut(); field.placeholderString = "Tap ⌥Space to talk, or type" } }

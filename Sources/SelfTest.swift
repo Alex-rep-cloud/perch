@@ -64,6 +64,8 @@ enum SelfTest {
         if part == "quietly" { quietly() }
         if part == "letgo" { Hand.marker = heldFile; try? Data("\(Hand().place().x) \(Hand().place().y)".utf8).write(to: heldFile); print("let go: \(Hand.recover())"); usleep(200_000); print("still down: \(CGEventSource.buttonState(.combinedSessionState, button: .left))"); exit(0) }
         if part == "early" { early() }
+        if part == "phrases" { phrases() }
+        if part == "saying" { saying() }
         if part == "finish" { finish() }
         if part == "finishcode" { finishCode() }
         let live = part.hasSuffix("+"), part = live ? String(part.dropLast()) : part; streamed = live       // "ui+": the same checks, each act call streamed in live mode
@@ -101,6 +103,7 @@ enum SelfTest {
         if part == "ending" { ending(fx) }
         if part == "trying" { trying(fx) }
         if part == "instant" { instant(fx) }
+        if part == "speaking" { speaking(fx) }
         if part == "claude" { claude(fx); browser(fx); twin() }
         if part == "site" { site() }
         if part == "feather" { feather(fx) }
