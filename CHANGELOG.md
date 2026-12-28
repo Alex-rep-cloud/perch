@@ -2,6 +2,14 @@
 
 Each version has its own link to the code, and a list of exactly what changed.
 
+## 0.7.0 (28 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/62348444f4f8e06aa11a622c757f0c354ddfd4e6) · [Changes since 0.6.0](https://github.com/Alex-rep-cloud/perch/compare/1573605049400ca9534dae8f51815fefd4755ec9...62348444f4f8e06aa11a622c757f0c354ddfd4e6)
+
+- New switch "Copilot mode (prototype)", off by default. Rest the mouse on something and ask "What's this?": a small Claude model says a short answer aloud, while the main one writes the full answer. Each question then counts twice toward your Claude plan's limits.
+- The small model gets a sharp picture of the part around the pointer, a tiny one of the whole window, and some of its text. Password fields that Perch recognises are painted over, and apps that are off are never pictured.
+- So far this is checked by Perch's own tests only, not yet in real apps or by ear.
+
 ## 0.6.0 (28 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/1573605049400ca9534dae8f51815fefd4755ec9) · [Changes since 0.5.0](https://github.com/Alex-rep-cloud/perch/compare/cb2bdd2e7e8bd0fc3e6833eec00e290d56eacb8b...1573605049400ca9534dae8f51815fefd4755ec9)
