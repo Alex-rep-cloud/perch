@@ -2,6 +2,13 @@
 
 Each version has its own link to the code, and a list of exactly what changed.
 
+## 0.4.0 (28 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/cc25539e911b2dbdca57784d883b3e54b980128a) · [Changes since 0.3.0](https://github.com/Alex-rep-cloud/perch/compare/735d95ef23a47deed680c835f4dda61548bc8c19...cc25539e911b2dbdca57784d883b3e54b980128a)
+
+- Live mode: a task now ends as soon as its last steps have visibly worked, without waiting for Claude's closing message. Live mode is still a prototype and off by default.
+- New feather icon for the app and the menu bar.
+
 ## 0.3.0 (27 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/735d95ef23a47deed680c835f4dda61548bc8c19) · [Changes since 0.2.0](https://github.com/Alex-rep-cloud/perch/compare/f0624d240616b67ce383bc05b950bba011528ea5...735d95ef23a47deed680c835f4dda61548bc8c19)
