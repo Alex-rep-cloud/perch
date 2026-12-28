@@ -2,6 +2,12 @@
 
 Each version has its own link to the code, and a list of exactly what changed.
 
+## 0.7.1 (28 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/bccbcd39be587bfc45332deb5c8ef7c913a76244) · [Changes since 0.7.0](https://github.com/Alex-rep-cloud/perch/compare/62348444f4f8e06aa11a622c757f0c354ddfd4e6...bccbcd39be587bfc45332deb5c8ef7c913a76244)
+
+- "Point and ask" now has this name everywhere: in the menu, the code and the guide. Nothing else changed.
+
 ## 0.7.0 (28 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/62348444f4f8e06aa11a622c757f0c354ddfd4e6) · [Changes since 0.6.0](https://github.com/Alex-rep-cloud/perch/compare/1573605049400ca9534dae8f51815fefd4755ec9...62348444f4f8e06aa11a622c757f0c354ddfd4e6)
