@@ -1,9 +1,9 @@
 import AppKit
 import AVFoundation
 
-/// Copilot mode. `copilot` uses Perch's own window, stand-ins for both Claudes and no sound; `pointing` asks the real ones about a small page of its own.
+/// Point and ask. `pointask` uses Perch's own window, stand-ins for both Claudes and no sound; `pointing` asks the real ones about a small page of its own.
 extension SelfTest {
-    static func copilot(_ fx: Fixture) {
+    static func pointAndAsk(_ fx: Fixture) {
         func main<T>(_ f: @escaping () -> T) -> T { DispatchQueue.main.sync(execute: f) }
         words()
         let e = Engine(); e.onlyPid = getpid(); var taken = 0; e.canSee = { true }; e.passwordTyped = { _ in false }; e.snap = { taken += 1; return try ownPicture($0, $1) }
@@ -12,30 +12,30 @@ extension SelfTest {
         let win = main { let r = fx.w.frame; return CGRect(x: r.minX, y: NSScreen.screens[0].frame.height - r.maxY, width: r.width, height: r.height) }, pass = frame(fx.pass), greet = frame(fx.notes)
         func image(_ d: Data?) -> CGImage? { d.flatMap { NSBitmapImageRep(data: $0)?.cgImage } }
         func pink(_ i: CGImage, _ f: CGRect, _ p: CGPoint) -> Bool { stride(from: 20.0, through: 32, by: 0.5).contains { let c = pixel(i, f, CGPoint(x: p.x + $0, y: p.y)); return c.count == 3 && c[0] > 180 && c[1] < 110 && c[2] > 90 } }
-        let g = CGPoint(x: greet.midX, y: greet.midY); var s = e.see(nil, copilot: true, spot: g); let part = Sight.around(g, win)
+        let g = CGPoint(x: greet.midX, y: greet.midY); var s = e.see(nil, pointAndAsk: true, spot: g); let part = Sight.around(g, win)
         if let c = image(s.crop), let o = image(s.over), let j = image(s.jpeg) {
             check("one picture taken, three made of it", taken == 1 && abs(CGFloat(c.width) / CGFloat(c.height) - 360 / 260) < 0.02 && o.width <= 448 && CGFloat(j.width) == win.width, "\(taken) \(c.width)x\(c.height) \(o.width) \(j.width)")
             check("the circle marks the pointer in each", pink(c, part, g) && pink(j, win, g)); check("Claude is told what it is", s.note.contains("pink circle"))
         } else { check("one picture taken, three made of it", false, s.note) }
-        let p = CGPoint(x: pass.midX, y: pass.midY), near = Sight.around(p, win); s = e.see(nil, copilot: true, spot: p)
+        let p = CGPoint(x: pass.midX, y: pass.midY), near = Sight.around(p, win); s = e.see(nil, pointAndAsk: true, spot: p)
         if let c = image(s.crop), let o = image(s.over), let j = image(s.jpeg) {
             let at = [CGPoint(x: pass.midX - 60, y: p.y), CGPoint(x: pass.midX, y: p.y), CGPoint(x: pass.midX + 60, y: p.y), CGPoint(x: pass.minX + 4, y: p.y)]
             check("a password pointed at is covered in all three", at.allSatisfy { gray(pixel(c, near, $0)) && gray(pixel(o, win, $0)) && gray(pixel(j, win, $0)) }, "\(at.map { [pixel(c, near, $0), pixel(o, win, $0), pixel(j, win, $0)] })")
             check("and nothing is said about it in words", s.under == nil && s.note.contains("covered"), s.under ?? "")
         } else { check("a password pointed at is covered in all three", false, s.note) }
-        main { fx.name.setAccessibilityLabel("Mot de passe") }; let n = frame(fx.name), np = CGPoint(x: n.midX, y: n.midY); s = e.see(nil, copilot: true, spot: np)
+        main { fx.name.setAccessibilityLabel("Mot de passe") }; let n = frame(fx.name), np = CGPoint(x: n.midX, y: n.midY); s = e.see(nil, pointAndAsk: true, spot: np)
         check("one made visible as well", image(s.crop).map { gray(pixel($0, Sight.around(np, win), CGPoint(x: n.midX + 50, y: n.midY))) } == true && s.under == nil); main { fx.name.setAccessibilityLabel(nil) }
-        s = e.see(nil, copilot: true, spot: CGPoint(x: win.maxX + 50, y: win.midY)); check("pointing elsewhere: the whole window, no cut-out, no circle", s.jpeg != nil && s.crop == nil && s.over == nil && !s.note.contains("circle"))
+        s = e.see(nil, pointAndAsk: true, spot: CGPoint(x: win.maxX + 50, y: win.midY)); check("pointing elsewhere: the whole window, no cut-out, no circle", s.jpeg != nil && s.crop == nil && s.over == nil && !s.note.contains("circle"))
         s = e.see(nil); check("mode off: as before", s.jpeg != nil && s.crop == nil && s.over == nil && !s.note.contains("circle"))
-        for t in [Tier.off, .prompt] { e.onlyTier = t; taken = 0; s = e.see(nil, copilot: true, spot: g); check("\(t): no picture of any kind", s.jpeg == nil && s.crop == nil && s.over == nil && s.under == nil && taken == 0 && Copilot.ask("What's this?", s) == nil) }; e.onlyTier = .full
-        e.passwordTyped = { _ in true }; main { fx.pass.isHidden = true }; s = e.see(nil, copilot: true, spot: g); check("a password typed out of sight: none either", s.jpeg == nil && s.crop == nil); main { fx.pass.isHidden = false }; e.passwordTyped = { _ in false }
-        var long = Sight(); long.jpeg = Data([1]); long.text = String(repeating: "a", count: 9000); check("long text is cut for the quick one", (Copilot.ask("?", long)?.screen?.count ?? 0) < 6100)
+        for t in [Tier.off, .prompt] { e.onlyTier = t; taken = 0; s = e.see(nil, pointAndAsk: true, spot: g); check("\(t): no picture of any kind", s.jpeg == nil && s.crop == nil && s.over == nil && s.under == nil && taken == 0 && PointAndAsk.ask("What's this?", s) == nil) }; e.onlyTier = .full
+        e.passwordTyped = { _ in true }; main { fx.pass.isHidden = true }; s = e.see(nil, pointAndAsk: true, spot: g); check("a password typed out of sight: none either", s.jpeg == nil && s.crop == nil); main { fx.pass.isHidden = false }; e.passwordTyped = { _ in false }
+        var long = Sight(); long.jpeg = Data([1]); long.text = String(repeating: "a", count: 9000); check("long text is cut for the quick one", (PointAndAsk.ask("?", long)?.screen?.count ?? 0) < 6100)
 
         // MARK: the panel's own path
         let d = main { AppDelegate() }, full = FakeClaude(), quick = FakeClaude(); var spot = g
         main { d.rehearse(full); d.pretend = "test.one"; let q = d.parts.engine; q.canSee = { true }; q.passwordTyped = { _ in false }; q.snap = { try ownPicture($0, $1) } }
         func wait(_ ms: Double = 3000, _ ok: @escaping () -> Bool) -> Bool { let end = nowMs() + ms; while nowMs() < end { if main(ok) { return true }; usleep(4000) }; return false }
-        main { d.said("What's this?") }; _ = wait { full.asks.count == 1 && d.idle }; check("off unless turned on: the quick one is not asked", quick.asks.isEmpty && Config().copilot == false && full.asks.first?.picture != nil)
+        main { d.said("What's this?") }; _ = wait { full.asks.count == 1 && d.idle }; check("off unless turned on: the quick one is not asked", quick.asks.isEmpty && Config().pointAndAsk == false && full.asks.first?.picture != nil)
         main { d.pair(quick, at: { spot }) }; full.lasting = true; main { d.said("What's this?") }
         check("both are asked at once", wait { quick.asks.count == 1 && full.asks.count == 2 } && quick.asks[0].picture != nil && quick.asks[0].closer != nil && full.asks[1].closer == nil && full.asks[1].picture != nil && full.asks[1].sight?.contains("aloud") == true)
         let kinds = Agent.userContent(quick.asks[0]).map { $0["type"] as? String ?? "" }; check("the quick one gets text, the tiny whole, the cut-out, the question", kinds.filter { $0 == "image" }.count == 2 && kinds.last == "text", "\(kinds)")
@@ -71,7 +71,7 @@ extension SelfTest {
         Thread.detachNewThread {
             words()
             if CommandLine.arguments.count > 3 {
-                let dir = CommandLine.arguments[3] + "/", c = DispatchQueue.main.sync { Copilot() }; c.mouth.unheard = true; DispatchQueue.main.sync { c.on = true; c.warm() }; usleep(4_000_000)
+                let dir = CommandLine.arguments[3] + "/", c = DispatchQueue.main.sync { PointAndAsk() }; c.mouth.unheard = true; DispatchQueue.main.sync { c.on = true; c.warm() }; usleep(4_000_000)
                 for (n, q, want) in [("bar", "What's this?", "plum"), ("icon", "C'est quoi ça ?", "cadenas"), ("total", "How much is this?", "1,284"), ("error", "What went wrong here?", "disk"), ("animal", "What's this?", "fox")] {
                     var s = Sight(); s.jpeg = try? Data(contentsOf: URL(fileURLWithPath: dir + n + "-today.jpg")); s.crop = try? Data(contentsOf: URL(fileURLWithPath: dir + n + "-crop.jpg")); s.over = try? Data(contentsOf: URL(fileURLWithPath: dir + n + "-over.jpg")); s.text = "window \"Harvest report\""
                     let t0 = nowMs(), old = c.mouth.said.count; var first = 0.0; DispatchQueue.main.sync { c.answer(q, s, since: t0) }
@@ -92,14 +92,14 @@ extension SelfTest {
     static func pointing() {
         check("Perch may record the screen", CGPreflightScreenCaptureAccess()); if !CGPreflightScreenCaptureAccess() { return }
         let (p, e) = openPage(); defer { p.terminate() }
-        let c = DispatchQueue.main.sync { Copilot() }; c.mouth.unheard = CommandLine.arguments.last != "aloud"; DispatchQueue.main.sync { c.on = true; c.warm() }; defer { c.quick.reset() }; usleep(4_000_000)
+        let c = DispatchQueue.main.sync { PointAndAsk() }; c.mouth.unheard = CommandLine.arguments.last != "aloud"; DispatchQueue.main.sync { c.on = true; c.warm() }; defer { c.quick.reset() }; usleep(4_000_000)
         guard let win = e.see(nil).seen.flatMap({ AX.frame($0.window) }) else { return check("the page", false) }
         let title = win.height - 640         // the page starts below the title bar
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: win.minX + x, y: win.minY + title + y) }
         // The chart begins some 100 points down the page.
         let all: [(String, CGPoint, [String])] = [("What's this?", at(468, 330), ["plum"]), ("What colour is this?", at(110, 380), ["green"]), ("What does this small print say?", at(130, 442), ["odile"]), ("C'est quoi ça ?", at(280, 350), ["pear", "poire"]), ("What's this?", at(80, 480), ["password", "covered", "gray", "grey", "hidden"]), ("Who was this page prepared for?", at(120, 78), ["garden"])]
         for (q, spot, want) in c.mouth.unheard ? all : Array(all.prefix(1)) {
-            let t0 = nowMs(), s = e.see(nil, copilot: true, spot: spot); var heard = 0.0; let old = c.mouth.said.count
+            let t0 = nowMs(), s = e.see(nil, pointAndAsk: true, spot: spot); var heard = 0.0; let old = c.mouth.said.count
             if let dir = ProcessInfo.processInfo.environment["PERCH_PICTURES"], let j = s.crop { try? j.write(to: URL(fileURLWithPath: dir + "/crop-\(Int(spot.x))-\(Int(spot.y)).jpg")) }
             DispatchQueue.main.sync { c.answer(q, s, since: t0) }
             let end = nowMs() + 12_000; while nowMs() < end { if heard == 0 && DispatchQueue.main.sync(execute: { c.mouth.speaking }) { heard = nowMs() }; if heard > 0 && !DispatchQueue.main.sync(execute: { c.mouth.speaking }) { break }; usleep(5000) }

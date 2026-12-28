@@ -9,7 +9,7 @@ struct Config {
     var voice = Locale.preferredLanguages.first ?? "en-GB"      // a language such as "fr-FR", or "off"
     var live = false                                   // prototype: act while Claude writes, watch while in use
     var speaking = false                               // prototype: act while the person is still speaking
-    var copilot = false                                // prototype: a quick answer aloud about what is pointed at
+    var pointAndAsk = false                                // prototype: a quick answer aloud about what is pointed at
     var lastVoice: String?                             // the language to go back to when voice is turned on again
     static var url = Policy.dir.appendingPathComponent("config.json")       // the self-test uses its own
     static func save(_ key: String, _ value: String) {
@@ -25,7 +25,7 @@ struct Config {
     static func load() -> Config {
         var c = Config()
         if let d = try? Data(contentsOf: url), let j = parseObj(d) {
-            c.model = j["model"] as? String ?? c.model; c.effort = j["effort"] as? String ?? c.effort; c.panel = j["panel"] as? String ?? c.panel; c.voice = j["voice"] as? String ?? c.voice; c.lastVoice = j["lastVoice"] as? String; c.wake = (j["wake"] as? String ?? "on") != "off"; c.feather = (j["feather"] as? String ?? "on") != "off"; c.live = j["live"] as? String == "on"; c.speaking = j["speaking"] as? String == "on"; c.copilot = j["copilot"] as? String == "on"
+            c.model = j["model"] as? String ?? c.model; c.effort = j["effort"] as? String ?? c.effort; c.panel = j["panel"] as? String ?? c.panel; c.voice = j["voice"] as? String ?? c.voice; c.lastVoice = j["lastVoice"] as? String; c.wake = (j["wake"] as? String ?? "on") != "off"; c.feather = (j["feather"] as? String ?? "on") != "off"; c.live = j["live"] as? String == "on"; c.speaking = j["speaking"] as? String == "on"; c.pointAndAsk = j["pointAndAsk"] as? String == "on"
         }
         return c
     }

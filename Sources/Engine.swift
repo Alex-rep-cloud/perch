@@ -1048,8 +1048,8 @@ final class Engine {
 
     /// For a question the person just asked: the window they point at, else the one in front, as text and as a picture.
     /// Beside the queue, so that it does not wait for a task that is running.
-    /// `spot`: copilot mode, where the person points; the picture is then taken sharp and also cut out around it.
-    func see(_ front: pid_t?, at p: CGPoint? = nil, copilot: Bool = false, spot: CGPoint? = nil) -> Sight {
+    /// `spot`: point and ask, where the person points; the picture is then taken sharp and also cut out around it.
+    func see(_ front: pid_t?, at p: CGPoint? = nil, pointAndAsk: Bool = false, spot: CGPoint? = nil) -> Sight {
         let t0 = nowMs(); var s = Sight()
         func none(_ why: String, _ told: String? = nil) -> Sight { s.note = "none: \(why)"; s.told = told ?? "No picture: \(why)"; s.ms = nowMs() - t0; return s }
         if stopped || Self.locked { return none("Perch is stopped") }
@@ -1068,8 +1068,8 @@ final class Engine {
             q.async { [self] in if (t.last?.at ?? 0) < r.at { t.last = r }; shot = nil }        // no click_at by a picture it was not made for
             if may == .prompt { return none("Perch takes no pictures of \(name)") }
             activity("Picture of \(name)")
-            let display = copilot ? Self.sharpness(AX.frame(w) ?? .zero) : 1, (image, f, covered) = try photo(t, w) { copilot ? Sight.sharp($0, display) : Sight.scale($0) }
-            if copilot {
+            let display = pointAndAsk ? Self.sharpness(AX.frame(w) ?? .zero) : 1, (image, f, covered) = try photo(t, w) { pointAndAsk ? Sight.sharp($0, display) : Sight.scale($0) }
+            if pointAndAsk {
                 guard s.split(image, f, at: spot) else { return none("the picture could not be made") }
                 // Not what stands in a field that is covered in the picture.
                 if let spot, s.crop != nil, !covered.contains(where: { $0.insetBy(dx: -5, dy: -5).contains(spot) }) { s.under = describe(at: spot, in: t.pid) }
@@ -1078,7 +1078,7 @@ final class Engine {
                 s.jpeg = j; s.size = CGSize(width: image.width, height: image.height)
             }
             s.ms = nowMs() - t0
-            s.note = "The \(name) window \"\(Reader.clean(r.title, 200))\" as it looks now, taken by Perch because of this message." + (!covered.isEmpty ? " Password fields are covered in gray." : "") + (s.crop != nil ? Copilot.note : "")
+            s.note = "The \(name) window \"\(Reader.clean(r.title, 200))\" as it looks now, taken by Perch because of this message." + (!covered.isEmpty ? " Password fields are covered in gray." : "") + (s.crop != nil ? PointAndAsk.note : "")
             return s
         } catch let f as Fail {
             if f.msg.hasPrefix(Self.noPermission) { s.permit = true; return none("Screen Recording is off for Perch. The user is told, with a button to turn it on, so only answer from the text and say what it does not show", "Perch can’t take pictures yet: Screen Recording is off.") }

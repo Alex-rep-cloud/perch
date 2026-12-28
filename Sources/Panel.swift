@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var lastScroll: (command: Instant.Command, at: Double, app: String)?
     private var busy: Bool { task != nil || quick }
     // Acting while the person speaks: the sentence being said, and the one before it when its final words are still to come.
-    private lazy var copilot = Copilot()
+    private lazy var pointAndAsk = PointAndAsk()
     private var speaking = Config.load().speaking, flow: Flow?, past: Flow?, leads: [String] = []
     private lazy var perform: ([String: Any]) -> (Output, Bool) = { [engine] in engine.run("act", $0) }
     private lazy var live = Live(engine: engine)
@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = Feather.menuIcon()
         status.button?.imagePosition = .imageLeading
-        if agent is ClaudeCode { setUpCopilot(); copilot.on = Config.load().copilot }
+        if agent is ClaudeCode { setUpPointAndAsk(); pointAndAsk.on = Config.load().pointAndAsk }
         registerHotkeys(); buildMenu(); buildPanel(); setUpEar()
         engine.approve = { [weak self] q in
             guard let self else { return false }
@@ -123,8 +123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let s = NSMenuItem(title: "Act while I speak (prototype)", action: #selector(toggleSpeaking), keyEquivalent: ""); s.target = self; s.state = speaking ? .on : .off; m.addItem(s)
         if speaking, !leads.isEmpty { let t = NSMenuItem(title: "Act while I speak: last times", action: nil, keyEquivalent: ""), s = NSMenu(); leads.reversed().forEach { s.addItem(withTitle: $0, action: nil, keyEquivalent: "") }; t.submenu = s; m.addItem(t) }
         if agent is ClaudeCode {
-            let c = NSMenuItem(title: "Copilot mode (prototype)", action: #selector(toggleCopilot), keyEquivalent: ""); c.target = self; c.state = copilot.on ? .on : .off; m.addItem(c)
-            if copilot.on, !copilot.lines.isEmpty { let t = NSMenuItem(title: "Copilot mode: last times", action: nil, keyEquivalent: ""), s = NSMenu(); copilot.lines.reversed().forEach { s.addItem(withTitle: $0, action: nil, keyEquivalent: "") }; t.submenu = s; m.addItem(t) }
+            let c = NSMenuItem(title: "Point and ask (prototype)", action: #selector(togglePointAndAsk), keyEquivalent: ""); c.target = self; c.state = pointAndAsk.on ? .on : .off; m.addItem(c)
+            if pointAndAsk.on, !pointAndAsk.lines.isEmpty { let t = NSMenuItem(title: "Point and ask: last times", action: nil, keyEquivalent: ""), s = NSMenu(); pointAndAsk.lines.reversed().forEach { s.addItem(withTitle: $0, action: nil, keyEquivalent: "") }; t.submenu = s; m.addItem(t) }
         }
         add("App limits…", #selector(openPolicy))
         m.addItem(.separator())
@@ -133,15 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
     @objc private func toggleFeather() { Config.save("feather", Config.load().feather ? "off" : "on"); showFeather(); buildMenu() }
     @objc private func toggleSpeaking() { speaking.toggle(); Config.save("speaking", speaking ? "on" : "off"); flow = nil; past = nil; leads = []; report("Act while I speak: \(speaking ? "on" : "off")"); buildMenu() }
-    @objc private func toggleCopilot() { copilot.on.toggle(); Config.save("copilot", copilot.on ? "on" : "off"); copilot.warm(); report(copilot.on ? "Copilot mode on. Point at something and ask “What’s this?”" : "Copilot mode off"); buildMenu() }
+    @objc private func togglePointAndAsk() { pointAndAsk.on.toggle(); Config.save("pointAndAsk", pointAndAsk.on ? "on" : "off"); pointAndAsk.warm(); report(pointAndAsk.on ? "Point and ask on. Point at something and ask “What’s this?”" : "Point and ask off"); buildMenu() }
     /// The short answer beside the icon while it is said; the ear is closed meanwhile, so that Perch does not listen to itself.
-    private func setUpCopilot() {
-        copilot.heard = { [weak self] in guard let self, self.task != nil else { return }; self.hear($0) }
-        copilot.mouth.changed = { [weak self] on in
+    private func setUpPointAndAsk() {
+        pointAndAsk.heard = { [weak self] in guard let self, self.task != nil else { return }; self.hear($0) }
+        pointAndAsk.mouth.changed = { [weak self] on in
             guard let self else { return }
             self.lastHeard = nowMs()
             if on { self.ear.muted = true; return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !self.hearing && !self.copilot.mouth.speaking { self.ear.muted = false } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !self.hearing && !self.pointAndAsk.mouth.speaking { self.ear.muted = false } }
             if self.status != nil { self.buildMenu() }
         }
     }
@@ -242,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         NSApp.activate(ignoringOtherApps: true); a.window.initialFirstResponder = f
         if a.runModal() == .alertFirstButtonReturn, !f.stringValue.isEmpty { _ = Credential.save(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
-    @objc private func stopAll() { engine.stopped = true; copilot.stop(); voice.cancel(); if quick { halt() }; endTalk(hide: false); ear.stop(); task?.cancel(); buildMenu(); status.button?.title = " Stopped"; heardOut(); badge.hide(); if featherOn && feather.state != .hidden { feather.fail("Stopped") } }
+    @objc private func stopAll() { engine.stopped = true; pointAndAsk.stop(); voice.cancel(); if quick { halt() }; endTalk(hide: false); ear.stop(); task?.cancel(); buildMenu(); status.button?.title = " Stopped"; heardOut(); badge.hide(); if featherOn && feather.state != .hidden { feather.fail("Stopped") } }
     @objc private func resume() { engine.stopped = false; buildMenu(); status.button?.title = ""; standby() }
 
     // MARK: self-test
@@ -395,8 +395,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         setUpMouse()
     }
     var parts: (engine: Engine, badge: Badge, box: NSPanel, questions: Int) { (engine, badge, panel, open.count) }
-    func pair(_ q: Assistant?, at p: @escaping () -> CGPoint) { setUpCopilot(); if let q { copilot.quick = q }; copilot.mouth.unheard = true; copilot.on = q != nil; pointerAt = p }
-    var helper: Copilot { copilot }
+    func pair(_ q: Assistant?, at p: @escaping () -> CGPoint) { setUpPointAndAsk(); if let q { pointAndAsk.quick = q }; pointAndAsk.mouth.unheard = true; pointAndAsk.on = q != nil; pointerAt = p }
+    var helper: PointAndAsk { pointAndAsk }
     var earMuted: Bool { ear.muted }
     func speak(_ t: String) { heard(.sentence(t), nowMs()) }
     func half(_ t: String) { heard(.partial(t), nowMs()) }
@@ -547,7 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         badge.dismiss()
         let front = NSWorkspace.shared.frontmostApplication
         if !Self.testing { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }; panel.makeFirstResponder(field)
-        agent.warm(); copilot.warm(); Instant.warm()
+        agent.warm(); pointAndAsk.warm(); Instant.warm()
         if task == nil && !quick { readScreen(front) }
     }
     private func closeBox() { panel.orderOut(nil); mood() }
@@ -567,7 +567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             DispatchQueue.main.async { [weak self] in self?.heard(e, at) }
         }
         let c = DistributedNotificationCenter.default()
-        c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.copilot.stop(); self?.endTalk(hide: true); self?.ear.stop(); self?.badge.hide() }
+        c.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.pointAndAsk.stop(); self?.endTalk(hide: true); self?.ear.stop(); self?.badge.hide() }
         c.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.standby() }
         // An open microphone keeps the whole Mac awake, so let go of it when the display turns off.
         let w = NSWorkspace.shared.notificationCenter
@@ -594,7 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         pointer.start()
         if byName {
             NSSound(named: "Pop")?.play()
-            agent.warm(); copilot.warm(); Instant.warm(); readScreen(NSWorkspace.shared.frontmostApplication)
+            agent.warm(); pointAndAsk.warm(); Instant.warm(); readScreen(NSWorkspace.shared.frontmostApplication)
         }
         ear.start(language: Config.load().voice, hints: hints()); ear.awake = true
         field.placeholderString = "Listening…  say “stop listening” to end"
@@ -656,12 +656,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private func hear(_ t: String) { if panel.isVisible { note(t) } else { badge.tell(t) } }
 
     /// Stops the work but not the conversation.
-    private func halt() { stops += 1; copilot.stop(); later = []; if let f = flow, quick || !f.done.isEmpty { f.dropped = true }; engine.interrupt(); if task != nil { agent.interrupt() }; open.forEach { $0.1(false) }; report(talking ? "Stopped. Go on…" : "Stopped"); if featherOn && feather.state != .hidden { feather.fail("Stopped") } }
+    private func halt() { stops += 1; pointAndAsk.stop(); later = []; if let f = flow, quick || !f.done.isEmpty { f.dropped = true }; engine.interrupt(); if task != nil { agent.interrupt() }; open.forEach { $0.1(false) }; report(talking ? "Stopped. Go on…" : "Stopped"); if featherOn && feather.state != .hidden { feather.fail("Stopped") } }
 
     /// Something was said or typed: a new task, or more about the one that is running.
     private func utter(_ text: String, _ f: Flow? = nil) {
         // The box makes room at once and gives the keyboard back; it opens again only when asked.
-        panel.orderOut(nil); badge.dismiss(); copilot.stop()
+        panel.orderOut(nil); badge.dismiss(); pointAndAsk.stop()
         if quick { later.append((text, f)); return }
         if task == nil {
             if speaking || f != nil, sentence(f ?? Flow(), text) { return }
@@ -678,20 +678,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var overBox = false, pointerAt: () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }
     private func look(_ front: NSRunningApplication?, _ text: String, did: String? = nil) {
         // Pointing: during the sentence or just before it; while the key is held, by moving the pointer at all.
-        let since = nowMs(), pair = copilot.on, own = overBox; overBox = false
+        let since = nowMs(), pair = pointAndAsk.on, own = overBox; overBox = false
         let now = pointerAt(), pointed = talking ? pointer.place(since: sentenceAt - 2000) : pressSpot.flatMap { hypot(now.x - $0.x, now.y - $0.y) > 5 ? now : nil }
-        // In copilot mode the pointer always says which window and what in it, unless it is on Perch's own box.
+        // In point and ask the pointer always says which window and what in it, unless it is on Perch's own box.
         let spot = pair && !own ? pointed ?? now : nil, at = pair ? spot : pointed
         pressSpot = nil; quick = true; note("You: \(text)"); mood()
         let stopped = stops, pid = front?.processIdentifier
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             guard let self else { return }
-            let s = self.engine.see(pid, at: at, copilot: pair, spot: spot)
+            let s = self.engine.see(pid, at: at, pointAndAsk: pair, spot: spot)
             DispatchQueue.main.async {
                 self.quick = false; defer { self.mood() }
                 if self.stops == stopped {
                     self.stale = false; self.screenApp = s.app ?? front?.localizedName; self.screen = s.text; self.screenSeen = s.seen
-                    if pair { self.copilot.answer(text, s, since: since) }
+                    if pair { self.pointAndAsk.answer(text, s, since: since) }
                     self.tell(text, s, did: did)
                     if s.jpeg != nil { self.badge.picture(of: s.app ?? "the window") } else if !s.permit, let t = s.told { self.badge.tell(t) }
                 }
@@ -871,14 +871,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     /// ⌥Space went down. The panel opens and listens at once: hold for one request, tap for a conversation.
     @objc private func ask() {
-        pressedAt = nowMs(); copilot.stop()
+        pressedAt = nowMs(); pointAndAsk.stop()
         if talking { pressedAt = 0; if !panel.isVisible { badge.tell("Not listening any more", for: 1.2) }; endTalk(hide: false); note(panel.isVisible ? "Not listening any more" : ""); return }
         if voice.listening { voice.finish(); return }
         let cfg = Config.load()
         if cfg.voice == "off" { if panel.isVisible && panel.isKeyWindow { closeBox() } else { openBox() }; return }
         // Something half written stays in sight; otherwise only the icon shows.
         if field.stringValue.isEmpty { panel.orderOut(nil) }
-        agent.warm(); copilot.warm(); Instant.warm(); pressSpot = CGEvent(source: nil)?.location
+        agent.warm(); pointAndAsk.warm(); Instant.warm(); pressSpot = CGEvent(source: nil)?.location
         listen(cfg.voice)
         if !busy { readScreen(NSWorkspace.shared.frontmostApplication) }
     }
@@ -941,7 +941,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     func control(_: NSControl, textView _: NSTextView, doCommandBy s: Selector) -> Bool {
-        if s == #selector(NSResponder.cancelOperation(_:)) { if hearing { giveUp() }; copilot.stop(); if quick { halt() }; endTalk(hide: true); task?.cancel(); closeBox(); return true }
+        if s == #selector(NSResponder.cancelOperation(_:)) { if hearing { giveUp() }; pointAndAsk.stop(); if quick { halt() }; endTalk(hide: true); task?.cancel(); closeBox(); return true }
         if s == #selector(NSResponder.insertNewline(_:)) { if voice.listening { voice.finish() } else { submit() }; return true }
         return false
     }

@@ -117,7 +117,7 @@ enum SelfTest {
         if part == "dragging" { dragging() }
         if part == "picture" { picture() }
         if part == "seeing" { seeing() }
-        if part == "copilot" { copilot(fx) }
+        if part == "pointask" { pointAndAsk(fx) }
         if part == "pointing" { pointing() }
         if part == "ui" {
         let look = e.run("look", [:]).0.text

@@ -32,7 +32,7 @@ final class ClaudeCode: Assistant {
     private var waiting = 0, stopping = false      // messages sent that Claude has not taken up yet
     private var ending = false                     // the last result is in and nothing was waiting: what is said from here on is a new request
 
-    private let quick: Bool         // copilot mode's small one: pictures and words only, no tools at all
+    private let quick: Bool         // point and ask's small one: pictures and words only, no tools at all
     init(config: Config = .load(), socket: String = Server.defaultPath, quick: Bool = false) { self.config = config; self.socket = socket; self.quick = quick }
 
     /// True when `pid` was started by our own Claude Code process. The kernel supplies the ancestry.
@@ -57,7 +57,7 @@ final class ClaudeCode: Assistant {
                        "--tools", "", "--strict-mcp-config", "--mcp-config", String(decoding: mcp, as: UTF8.self),
                        "--allowedTools", "mcp__perch__look,mcp__perch__act,mcp__perch__shot,mcp__perch__apps",
                        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]
-        if quick { p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--model", config.model, "--effort", config.effort, "--system-prompt", Copilot.guide,
+        if quick { p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--model", config.model, "--effort", config.effort, "--system-prompt", PointAndAsk.guide,
                                   "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"] }
         if live?.on == true { p.arguments! += ["--settings", Finish.settings] }
         // Nothing from the environment may turn this into paid API use.
