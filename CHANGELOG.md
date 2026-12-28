@@ -2,6 +2,13 @@
 
 Each version has its own link to the code, and a list of exactly what changed.
 
+## 0.6.0 (28 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/1573605049400ca9534dae8f51815fefd4755ec9) · [Changes since 0.5.0](https://github.com/Alex-rep-cloud/perch/compare/cb2bdd2e7e8bd0fc3e6833eec00e290d56eacb8b...1573605049400ca9534dae8f51815fefd4755ec9)
+
+- New switch "Act while I speak (prototype)", off by default. Perch cuts what you say into phrases and runs harmless ones, such as opening an app, scrolling or switching browser tabs, before the sentence is over. Everything else waits for the full sentence and the usual approval.
+- So far this is checked by Perch's own tests only, not yet with a real voice, real apps or real Claude.
+
 ## 0.5.0 (28 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/cb2bdd2e7e8bd0fc3e6833eec00e290d56eacb8b) · [Changes since 0.4.0](https://github.com/Alex-rep-cloud/perch/compare/cc25539e911b2dbdca57784d883b3e54b980128a...cb2bdd2e7e8bd0fc3e6833eec00e290d56eacb8b)
