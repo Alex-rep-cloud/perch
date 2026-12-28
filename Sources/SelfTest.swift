@@ -65,6 +65,7 @@ enum SelfTest {
         if part == "letgo" { Hand.marker = heldFile; try? Data("\(Hand().place().x) \(Hand().place().y)".utf8).write(to: heldFile); print("let go: \(Hand.recover())"); usleep(200_000); print("still down: \(CGEventSource.buttonState(.combinedSessionState, button: .left))"); exit(0) }
         if part == "early" { early() }
         if part == "phrases" { phrases() }
+        if part == "quick" { quickOnly() }
         if part == "saying" { saying() }
         if part == "finish" { finish() }
         if part == "finishcode" { finishCode() }
@@ -74,7 +75,7 @@ enum SelfTest {
             print("NOT RUN  \(part): the screen is locked. Perch refuses while locked: \(!ok && o.text.contains("locked") ? "ok" : "FAIL")"); exit(4)
         }
         AX.onMain = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing", "trying"].contains(part) ? 160 : part.hasPrefix("drag") ? 150 : ["picture", "web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + (part == "live" ? 100 : ["timing", "seeing", "trying"].contains(part) ? 160 : part.hasPrefix("drag") ? 150 : ["picture", "pointing", "web", "site", "claude"].contains(part) ? 55 : 30)) { print("FAIL  \(part) hung"); exit(3) }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let fx = Fixture()
@@ -116,6 +117,8 @@ enum SelfTest {
         if part == "dragging" { dragging() }
         if part == "picture" { picture() }
         if part == "seeing" { seeing() }
+        if part == "copilot" { copilot(fx) }
+        if part == "pointing" { pointing() }
         if part == "ui" {
         let look = e.run("look", [:]).0.text
         check("look lists controls", look.contains("button \"Greet\"") && look.contains("\"Full name\""), look)

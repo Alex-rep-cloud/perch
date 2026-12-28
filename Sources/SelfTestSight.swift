@@ -101,7 +101,7 @@ extension SelfTest {
         DispatchQueue.main.asyncAfter(deadline: .now() + 170) { exit(0) }
         app.run(); exit(0)
     }
-    private static func openPage() -> (Process, Engine) {
+    static func openPage() -> (Process, Engine) {
         AX.onMain = false
         let p = Process(); p.executableURL = Bundle.main.executableURL; p.arguments = ["selftest", "sightpage"]; try? p.run()
         let e = Engine(); e.onlyPid = p.processIdentifier; let end = nowMs() + 8000; while nowMs() < end, !e.run("look", [:]).0.text.contains("Harvest report") { usleep(100_000) }

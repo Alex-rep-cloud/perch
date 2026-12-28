@@ -8,6 +8,7 @@ struct Sight {
     var told: String? = nil, permit = false     // what the person is told; `permit`: only Screen Recording is missing
     var app: String? = nil, text: String? = nil, seen: Seen? = nil      // the same window as text
     var size = CGSize.zero, ms = 0.0
+    var crop: Data? = nil, over: Data? = nil, under: String? = nil      // copilot mode: around the pointer, the whole one tiny, and what is there
 
     // MARK: when
 

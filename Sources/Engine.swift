@@ -75,12 +75,12 @@ final class Engine {
     var interrupted: Bool { stopLock.lock(); defer { stopLock.unlock() }; return breaks != batchBreaks }
 
     /// What is at a point on screen, in the same words `look` uses. Nil for Perch itself and apps that are off limits.
-    func describe(at p: CGPoint) -> String? {
+    func describe(at p: CGPoint, in only: pid_t? = nil) -> String? {
         var hit: AXUIElement?
         AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
         guard let hit else { return nil }
         let pid = AX.pid(hit)
-        guard pid != getpid(), !Self.locked, let app = NSRunningApplication(processIdentifier: pid), Policy.tier(app.bundleIdentifier ?? "") != .off else { return nil }
+        guard pid != getpid(), only == nil || pid == only, !Self.locked, let app = NSRunningApplication(processIdentifier: pid), Policy.tier(app.bundleIdentifier ?? "") != .off else { return nil }
         targetsLock.lock(); let known = targets[pid]; targetsLock.unlock()
         return "\(app.localizedName ?? "?"): " + Self.describe(hit, known?.reader)
     }
@@ -1020,7 +1020,7 @@ final class Engine {
     static let noPermission = "Perch does not have Screen Recording permission"
 
     /// One window, with its password fields painted over. They are looked up before and after: when that is not certain, there is no picture.
-    func photo(_ t: Target, _ w: AXUIElement, _ scale: @escaping (CGSize) -> CGFloat) throws -> (image: CGImage, frame: CGRect, covered: Int) {
+    func photo(_ t: Target, _ w: AXUIElement, _ scale: @escaping (CGSize) -> CGFloat) throws -> (image: CGImage, frame: CGRect, covered: [CGRect]) {
         guard canSee() else { throw Fail(Self.noPermission + ". look works without it. If a picture is needed, ask the user to turn it on in System Settings > Privacy & Security.") }
         guard let id = Sight.number(w) else { throw Fail("the window could not be told apart from others") }
         for _ in 0..<3 {
@@ -1029,7 +1029,7 @@ final class Engine {
             guard before == after, let f = AX.frame(w), Sight.near(f, raw.frame) else { usleep(120_000); continue }
             if after.isEmpty && (typed || passwordTyped(t.pid)) { throw Fail("a password is being typed there, and Perch cannot tell where") }
             guard let i = Sight.cover(raw.image, raw.frame, after) else { throw Fail("the picture could not be made") }
-            return (i, raw.frame, after.count)
+            return (i, raw.frame, after)
         }
         throw Fail("the window kept moving")
     }
@@ -1043,12 +1043,13 @@ final class Engine {
         guard let jpeg = Sight.jpeg(image, 0.65) else { throw Fail("the picture could not be made") }
         shot = (t.pid, frame.origin, CGFloat(image.width) / frame.width, w, frame, AX.string(w, kAXTitleAttribute))
         if fromPanel { pictured(t.name) }
-        return Output(text: "\(t.name) window, \(image.width)x\(image.height). click_at uses these pixels." + (covered > 0 ? " Password fields are covered." : ""), jpeg: jpeg)
+        return Output(text: "\(t.name) window, \(image.width)x\(image.height). click_at uses these pixels." + (!covered.isEmpty ? " Password fields are covered." : ""), jpeg: jpeg)
     }
 
     /// For a question the person just asked: the window they point at, else the one in front, as text and as a picture.
     /// Beside the queue, so that it does not wait for a task that is running.
-    func see(_ front: pid_t?, at p: CGPoint? = nil) -> Sight {
+    /// `spot`: copilot mode, where the person points; the picture is then taken sharp and also cut out around it.
+    func see(_ front: pid_t?, at p: CGPoint? = nil, copilot: Bool = false, spot: CGPoint? = nil) -> Sight {
         let t0 = nowMs(); var s = Sight()
         func none(_ why: String, _ told: String? = nil) -> Sight { s.note = "none: \(why)"; s.told = told ?? "No picture: \(why)"; s.ms = nowMs() - t0; return s }
         if stopped || Self.locked { return none("Perch is stopped") }
@@ -1067,10 +1068,17 @@ final class Engine {
             q.async { [self] in if (t.last?.at ?? 0) < r.at { t.last = r }; shot = nil }        // no click_at by a picture it was not made for
             if may == .prompt { return none("Perch takes no pictures of \(name)") }
             activity("Picture of \(name)")
-            let (image, _, covered) = try photo(t, w, Sight.scale)
-            guard let j = Sight.jpeg(image, 0.8) else { return none("the picture could not be made") }
-            s.jpeg = j; s.size = CGSize(width: image.width, height: image.height); s.ms = nowMs() - t0
-            s.note = "The \(name) window \"\(Reader.clean(r.title, 200))\" as it looks now, taken by Perch because of this message." + (covered > 0 ? " Password fields are covered in gray." : "")
+            let display = copilot ? Self.sharpness(AX.frame(w) ?? .zero) : 1, (image, f, covered) = try photo(t, w) { copilot ? Sight.sharp($0, display) : Sight.scale($0) }
+            if copilot {
+                guard s.split(image, f, at: spot) else { return none("the picture could not be made") }
+                // Not what stands in a field that is covered in the picture.
+                if let spot, s.crop != nil, !covered.contains(where: { $0.insetBy(dx: -5, dy: -5).contains(spot) }) { s.under = describe(at: spot, in: t.pid) }
+            } else {
+                guard let j = Sight.jpeg(image, 0.8) else { return none("the picture could not be made") }
+                s.jpeg = j; s.size = CGSize(width: image.width, height: image.height)
+            }
+            s.ms = nowMs() - t0
+            s.note = "The \(name) window \"\(Reader.clean(r.title, 200))\" as it looks now, taken by Perch because of this message." + (!covered.isEmpty ? " Password fields are covered in gray." : "") + (s.crop != nil ? Copilot.note : "")
             return s
         } catch let f as Fail {
             if f.msg.hasPrefix(Self.noPermission) { s.permit = true; return none("Screen Recording is off for Perch. The user is told, with a button to turn it on, so only answer from the text and say what it does not show", "Perch can’t take pictures yet: Screen Recording is off.") }

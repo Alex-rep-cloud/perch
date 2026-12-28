@@ -44,7 +44,7 @@ extension Engine {
         guard let png = rep.representation(using: .png, properties: [:]) else { throw Fail("the picture could not be made") }
         try going()
         let u = try put(png, Self.saveTo()); kept += 1; lastShot = u
-        return "saved as \(u.path) (\(cut.width)x\(cut.height))" + (whole.insetBy(dx: -1, dy: -1).contains(want) ? "" : "; cut to what the window shows") + (covered > 0 ? "; password fields are covered" : "")
+        return "saved as \(u.path) (\(cut.width)x\(cut.height))" + (whole.insetBy(dx: -1, dy: -1).contains(want) ? "" : "; cut to what the window shows") + (!covered.isEmpty ? "; password fields are covered" : "")
     }
     /// Of an element, only what is scrolled into view.
     func shows(_ e: AXUIElement) throws -> CGRect {
