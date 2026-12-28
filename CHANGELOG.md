@@ -2,6 +2,14 @@
 
 Each version has its own link to the code, and a list of exactly what changed.
 
+## 0.5.0 (28 December 2026)
+
+[Code](https://github.com/Alex-rep-cloud/perch/tree/cb2bdd2e7e8bd0fc3e6833eec00e290d56eacb8b) · [Changes since 0.4.0](https://github.com/Alex-rep-cloud/perch/compare/cc25539e911b2dbdca57784d883b3e54b980128a...cb2bdd2e7e8bd0fc3e6833eec00e290d56eacb8b)
+
+- Drags with the real mouse, and asks first when that may move or change something. Take the mouse back and it stops without dropping anything.
+- Saves part of a window as a PNG on the Desktop when you ask for it.
+- Recognises the "Send" button in Claude project chats, and still asks before every message.
+
 ## 0.4.0 (28 December 2026)
 
 [Code](https://github.com/Alex-rep-cloud/perch/tree/cc25539e911b2dbdca57784d883b3e54b980128a) · [Changes since 0.3.0](https://github.com/Alex-rep-cloud/perch/compare/735d95ef23a47deed680c835f4dda61548bc8c19...cc25539e911b2dbdca57784d883b3e54b980128a)
