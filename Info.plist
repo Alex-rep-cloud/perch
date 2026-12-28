@@ -3,9 +3,10 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.perch.app</string>
 <key>CFBundleName</key><string>Perch</string>
+<key>CFBundleIconFile</key><string>Perch</string>
 <key>CFBundleExecutable</key><string>perch</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSMicrophoneUsageDescription</key><string>Perch listens for its name and for what you ask. Speech is turned into text on this Mac.</string>

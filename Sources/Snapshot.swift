@@ -17,6 +17,7 @@ struct Snapshot {
     var visited = 0
     var truncated = false
     var ms = 0.0, at = 0.0
+    var dialogs: [ElKey] = []                         // dialogs, menus and alerts in it, named or not
     var unless: (() -> Bool)?, givenUp = false        // live mode: a reading that gives way
     var text: String {
         nodes.map { String(repeating: " ", count: min($0.depth, 12)) + $0.line }.joined(separator: "\n")
@@ -49,6 +50,7 @@ final class Reader {
     private static let skip: Set<String> = [
         "AXScrollBar", "AXSplitter", "AXGrowArea", "AXRuler", "AXRulerMarker", "AXValueIndicator", "AXMenuBar", "AXColumn",
     ]
+    static let apart: Set<String> = ["AXSheet", "AXDialog", "AXPopover", "AXMenu", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog", "AXApplicationAlert"]
     private static let toggles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle"]
 
     func element(_ id: Int) -> AXUIElement? { lock.lock(); defer { lock.unlock() }; return els[id] }
@@ -89,6 +91,7 @@ final class Reader {
         if s.givenUp || s.unless?() == true { s.givenUp = true; return }
         guard let v = AX.batch(e, inScroll ? Self.attrsNoKids : Self.attrs), v.count >= 12, let role = v[0] as? String, !Self.skip.contains(role) else { return }
 
+        if Self.apart.contains(role) || Self.apart.contains(v[1] as? String ?? "") { s.dialogs.append(ElKey(el: e)) }
         var clip = clip
         if let p = AX.point(v[5]), let z = AX.size(v[6]), z.width > 0, z.height > 0 {
             let f = CGRect(origin: p, size: z)

@@ -2,7 +2,7 @@ import Foundation
 
 /// `perch mcp`: speaks MCP on stdin/stdout and forwards to the running app.
 enum MCP {
-    static func run(socket: String) -> Never {
+    static func run(socket: String, live: Bool = false) -> Never {
         let input = LineReader(0)
         var conn: (fd: Int32, r: LineReader)?
 
@@ -40,7 +40,7 @@ enum MCP {
                 reply(id, ["result": ["protocolVersion": p["protocolVersion"] as? String ?? "2025-06-18", "capabilities": ["tools": [String: Any]()],
                                       "serverInfo": ["name": "perch", "version": "0.1.0"], "instructions": Tools.guide]])
             case "tools/list":
-                reply(id, ["result": ["tools": Tools.list.map { t in
+                reply(id, ["result": ["tools": Tools.list(live: live).map { t in
                     let ro = t["name"] as? String != "act"
                     return ["name": t["name"]!, "description": t["description"]!, "inputSchema": t["input_schema"]!, "annotations": ["readOnlyHint": ro]]
                 }]])

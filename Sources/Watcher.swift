@@ -49,12 +49,13 @@ final class Watcher {
     }
 
     /// Returns once the UI has been quiet for `quiet` ms, or right after `first` ms if nothing happens.
-    func settle(since t0: Double, first: Double = 50, quiet: Double = 25, max: Double = 500) {
+    /// False when it was still changing at the end.
+    @discardableResult func settle(since t0: Double, first: Double = 50, quiet: Double = 25, max: Double = 500) -> Bool {
         while true {
             let now = nowMs()
             lock.lock(); let l = last; lock.unlock()
-            if now - t0 > max { return }
-            if l >= t0 { if now - l >= quiet { return } } else if now - t0 >= first { return }
+            if now - t0 > max { return false }
+            if l >= t0 { if now - l >= quiet { return true } } else if now - t0 >= first { return true }
             usleep(3000)
         }
     }

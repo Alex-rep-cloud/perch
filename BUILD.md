@@ -34,7 +34,7 @@ Your certificate holds your name and your account's email address, and so does e
 open Perch.app
 ```
 
-A bird appears in the menu bar. Perch has no Dock icon.
+A feather appears in the menu bar. Perch has no Dock icon.
 
 | Permission | Needed for | When |
 |---|---|---|

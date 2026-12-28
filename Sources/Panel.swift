@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     func applicationDidFinishLaunching(_: Notification) {
         if Twin.leave() { return }          // before any shortcut or connection
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "bird", accessibilityDescription: "Perch")
+        status.button?.image = Feather.menuIcon()
         status.button?.imagePosition = .imageLeading
         registerHotkeys(); buildMenu(); buildPanel(); setUpEar()
         engine.approve = { [weak self] q in
@@ -685,7 +685,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if screen != nil { sentScreen = head }
         screen = nil
         note("You: \(text)")
-        if task != nil { agent.say(m); return }
+        if task != nil {
+            // It ended this very moment: a request of its own then, with the screen as it is by that time.
+            if !agent.say(m) { live.follow.forget(); later.append(text) }
+            return
+        }
         answer(""); answerFrom = 0
         defer { mood() }
         task = Task { [agent, ask = m] in

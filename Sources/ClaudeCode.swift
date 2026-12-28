@@ -4,7 +4,8 @@ protocol Assistant: AnyObject {
     func warm()
     func send(_ ask: Ask, emit: @escaping (Agent.Event) -> Void) async
     /// Adds to the task that is running now.
-    func say(_ ask: Ask)
+    /// False: that task has just ended, so this has to begin a new one.
+    @discardableResult func say(_ ask: Ask) -> Bool
     /// Stops the task but keeps the conversation.
     func interrupt()
     func reset()
@@ -23,10 +24,13 @@ final class ClaudeCode: Assistant {
     private var handler: ((Agent.Event) -> Void)?, finished: (() -> Void)?
     private var lastUse = nowMs()
     /// Live mode; does nothing while that is off.
-    var live: Live?
+    var live: Live? { didSet { live?.pending = { [weak self] in self.map { s in s.lock.lock(); defer { s.lock.unlock() }; return s.waiting > 0 || s.stopping || s.handler == nil } ?? true } } }
+    /// Self-test only: another home and a stand-in for the Claude API on this Mac.
+    static var stage: [String: String]?
     var running: Bool { lock.lock(); defer { lock.unlock() }; return proc?.isRunning == true }
     private func current(_ p: Process) -> Bool { lock.lock(); defer { lock.unlock() }; return proc === p }
     private var waiting = 0, stopping = false      // messages sent that Claude has not taken up yet
+    private var ending = false                     // the last result is in and nothing was waiting: what is said from here on is a new request
 
     init(config: Config = .load(), socket: String = Server.defaultPath) { self.config = config; self.socket = socket }
 
@@ -46,15 +50,17 @@ final class ClaudeCode: Assistant {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let p = Process(), i = Pipe(), o = Pipe()
         p.executableURL = URL(fileURLWithPath: bin); p.currentDirectoryURL = dir
-        let mcp = json(["mcpServers": ["perch": ["command": Bundle.main.executablePath!, "args": ["mcp", "--socket", socket]]]])
+        let mcp = json(["mcpServers": ["perch": ["command": Bundle.main.executablePath!, "args": ["mcp", "--socket", socket] + (live?.on == true ? ["--live"] : [])]]])
         p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
                        "--model", config.model, "--effort", config.effort, "--system-prompt", Tools.guide + Agent.panelNote + (live?.note ?? ""),
                        "--tools", "", "--strict-mcp-config", "--mcp-config", String(decoding: mcp, as: UTF8.self),
                        "--allowedTools", "mcp__perch__look,mcp__perch__act,mcp__perch__shot,mcp__perch__apps",
                        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]
+        if live?.on == true { p.arguments! += ["--settings", Finish.settings] }
         // Nothing from the environment may turn this into paid API use.
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("ANTHROPIC_") && !$0.key.hasPrefix("CLAUDE") }
         env["ENABLE_TOOL_SEARCH"] = "false"
+        if let s = Self.stage { env.merge(s) { $1 } }
         p.environment = env
         p.standardInput = i; p.standardOutput = o; p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return false }
@@ -109,17 +115,20 @@ final class ClaudeCode: Assistant {
             lock.lock(); waiting = max(0, waiting - 1); lock.unlock()
         case "result":
             let bad = m["is_error"] as? Bool ?? false
-            lock.lock(); let more = waiting > 0, stopped = stopping; stopping = false; lock.unlock()
+            lock.lock(); let more = waiting > 0, stopped = stopping; stopping = false; ending = !more; lock.unlock()
+            let closing = m["terminal_reason"] as? String == "hook_stopped" ? live?.closed(told: !more && !stopped) : nil
             if more { h?(.text("\n")); return }          // something said meanwhile comes next
+            if let closing { if !stopped { h?(.text(closing)) }; finish(stopped ? .failed("Stopped.") : .done); return }
             if bad && stopped { finish(.failed("Stopped.")); return }
             finish(bad ? .failed(m["result"] as? String ?? "Claude Code could not finish (\(m["subtype"] as? String ?? "error")).") : .done)
         default: break
         }
     }
 
-    func say(_ ask: Ask) {
-        lock.lock(); let fd = input; if fd >= 0 { waiting += 1; lastUse = nowMs() }; lock.unlock()
+    @discardableResult func say(_ ask: Ask) -> Bool {
+        lock.lock(); let fd = input; if live?.on == true && (handler == nil || ending) { lock.unlock(); return false }; if fd >= 0 { waiting += 1; lastUse = nowMs() }; lock.unlock()
         if fd >= 0 { _ = Sock.send(fd, Self.message(live?.adding(ask, new: false) ?? ask)) }
+        return true
     }
     func interrupt() {
         live?.halt()
@@ -134,7 +143,7 @@ final class ClaudeCode: Assistant {
             await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
                 lock.lock()
                 guard start() else { lock.unlock(); emit(.failed("Claude Code is not installed.")); k.resume(); return }
-                handler = emit; finished = { k.resume() }; lastUse = nowMs(); waiting = 1; stopping = false
+                handler = emit; finished = { k.resume() }; lastUse = nowMs(); waiting = 1; stopping = false; ending = false
                 let fd = input
                 lock.unlock()
                 if !Sock.send(fd, Self.message(ask)) { finish(.failed("Claude Code stopped. Ask again to restart it.")) }

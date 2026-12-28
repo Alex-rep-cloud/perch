@@ -155,7 +155,8 @@ extension SelfTest {
                 end = { [weak self] ev in emit(ev); switch ev { case .done, .failed: self?.end = nil; k.resume(); default: break } }
             }
         }
-        func say(_ a: Ask) { added.append(a) }
+        var over = false
+        func say(_ a: Ask) -> Bool { if over { over = false; return false }; added.append(a); return true }
         func interrupt() { stopped += 1; end?(.failed("Stopped.")) }
     }
 
@@ -468,7 +469,7 @@ extension SelfTest {
         let app = NSApplication.shared; app.setActivationPolicy(.accessory)
         let w = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         let web = WKWebView(frame: NSRect(x: 0, y: 30, width: 800, height: 670)), heard = NSTextField(labelWithString: "heard:")
-        heard.frame = NSRect(x: 0, y: 0, width: 800, height: 24); w.title = "Page"
+        heard.frame = NSRect(x: 0, y: 0, width: 800, height: 24); w.title = "Page"; w.level = .floating        // other windows opened meanwhile must not cover it: Perch rightly refuses to scroll then
         w.contentView!.addSubview(web); w.contentView!.addSubview(heard); w.orderFrontRegardless()
         web.loadHTMLString("""
         <title>Local page</title><p id=y>offset 0</p><p id=log>clicked nothing</p>
@@ -527,7 +528,7 @@ extension SelfTest {
         var at = offset()
         for s in ["scroll down a bit", "scroll down", "scroll down a lot", "scroll down a page", "scroll up a page"] {
             var t: [Double] = []; let t0 = nowMs(), c = Instant.match(s, browser: true)!, r = act(c.steps[0]); t.append(nowMs() - t0)
-            let now = offset(); check("\"\(s)\" moves the page", r.1 && (s.contains("up") ? now < at : now > at), "\(at) -> \(now) \(look("heard"))")
+            let now = offset(); check("\"\(s)\" moves the page", r.1 && (s.contains("up") ? now < at : now > at), "\(at) -> \(now) \(r.0.text) \(look("heard"))")
             print(String(format: "      by %d points; step done after %.0f ms, screen read again after %.0f ms", now - at, r.0.stepMs, t[0])); at = now
         }
         let mine = DispatchQueue.main.sync { (bird.window.isVisible, bird.window.isKeyWindow, bird.tip) }

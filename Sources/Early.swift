@@ -7,6 +7,8 @@ struct ActParser {
     private(set) var app: String?, broken = false
     /// Steps may start early only when the app was named before them.
     private(set) var sure = false
+    /// Claude said before the steps that they are the last ones.
+    private(set) var last = false
     var complete: Bool { at == .end && !broken }
     private var at = At.open, buf: [UInt8] = [], first = true, depth = 0, quoted = false, escaped = false, key = "", hasSteps = false, hasApp = false
 
@@ -39,7 +41,7 @@ struct ActParser {
         if key == "app" {
             if hasApp || hasSteps { broken = hasApp; return }
             hasApp = true; app = v as? String
-        }
+        } else if key == "last", !hasSteps { last = v as? Bool == true }
     }
     private mutating func take(_ b: UInt8) -> [String: Any]? {
         let blank = b == 0x20 || b == 0x0A || b == 0x0D || b == 0x09
@@ -80,6 +82,9 @@ final class Feed: Sequence, IteratorProtocol {
     static var patience = 15_000.0
     private let c = NSCondition()
     private var steps: [[String: Any]] = [], given = 0, fine = 0, ended = false, cutFor: String?, beat = nowMs()
+    /// Said to be the last steps of the task, and whether nothing but waiting is known to come after the step just handed out.
+    var last = false
+    var newest: Bool { c.lock(); defer { c.unlock() }; return steps[given...].allSatisfy { Finish.idle.contains($0["do"] as? String ?? "") } }
     /// Set by the engine: whether the person has pressed Stop.
     var halted: () -> Bool = { false }
 
@@ -172,7 +177,7 @@ final class Early {
         guard let o = open, o.parser.sure, let app = o.parser.app, !halted, !blind, !came.contains(o.id) else { return }
         if let b = o.batch { b.feed.push(step); return }
         let b = Batch(o.id, app), before = batches.last, since = since
-        b.feed.push(step); batches.append(b); open!.batch = b
+        b.feed.last = o.parser.last; b.feed.push(step); batches.append(b); open!.batch = b
         Thread.detachNewThread { [self] in
             // In order, and after a failure nothing starts before its time.
             before?.done.wait()

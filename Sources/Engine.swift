@@ -3,7 +3,7 @@ import ApplicationServices
 
 /// `unresolved`: the app has no such command, and nothing was done.
 struct Fail: Error { let msg: String, unresolved: Bool, refused: Bool; init(_ m: String, unresolved: Bool = false, refused: Bool = false) { msg = m; self.unresolved = unresolved; self.refused = refused } }
-struct Output { var text: String; var jpeg: Data? = nil; var fail: Fail? = nil; var stepMs = 0.0; var seen: Seen? = nil }
+struct Output { var text: String; var jpeg: Data? = nil; var fail: Fail? = nil; var stepMs = 0.0; var seen: Seen? = nil; var trace: Trace? = nil }
 
 final class Target {
     let pid: pid_t, name: String, bundle: String, app: AXUIElement
@@ -120,7 +120,8 @@ final class Engine {
     }
 
     /// `feed`: the steps are still being written; more of them come from there.
-    func run(_ tool: String, _ args: [String: Any], panel: Bool = true, feed: Feed? = nil) -> (Output, Bool) {
+    /// `traced`: also keep what shows whether the steps worked; live mode only.
+    func run(_ tool: String, _ args: [String: Any], panel: Bool = true, feed: Feed? = nil, traced: Bool = false) -> (Output, Bool) {
         want(1); defer { want(-1) }
         return q.sync {
             fromPanel = panel
@@ -133,7 +134,7 @@ final class Engine {
                 defer { activity(nil); if tool == "act" { cue?(Cue(kind: .end, label: ending)); ending = "" } }
                 switch tool {
                 case "look": return (try look(args), true)
-                case "act": return try act(args, feed)
+                case "act": return try act(args, feed, traced)
                 case "shot": return (try capture(args), true)
                 case "apps": return (apps(), true)
                 default: throw Fail("Unknown tool \(tool)")
@@ -222,7 +223,21 @@ final class Engine {
 
     // MARK: act
 
-    private func act(_ a: [String: Any], _ feed: Feed? = nil) throws -> (Output, Bool) {
+    /// The window as it is right now, for comparing. A reading of this very moment will do when the app has reported nothing since.
+    private func fresh(_ t: Target) -> Snapshot? {
+        if let l = t.last, t.watcher.live, t.watcher.changed < l.at, nowMs() - l.at < 300 { return l }
+        return (try? window(t)).map { t.reader.read($0) }
+    }
+    /// Windows of the app that are dialogs, also when they are not in use.
+    private func dialogs(_ t: Target) -> [ElKey] { AX.elements(t.app, kAXWindowsAttribute).filter { Reader.apart.contains(AX.string($0, kAXSubroleAttribute) ?? "") || AX.copy($0, kAXModalAttribute) as? Bool == true }.map(ElKey.init) }
+    /// Told when the control of a step has been found, just before it is used. What the step waited for is then no sign that it worked.
+    private var found: ((Snapshot?) -> Void)?
+    private var questions = 0, claudeUsed = false       // of the batch that runs
+    private var frontPid: pid_t? { onlyPid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    /// Whether the app shows claude.ai or is the Claude app.
+    func showsClaude(_ pid: pid_t) -> Bool { q.sync { targets[pid].map { tier($0) == .prompt || (showsPages($0) && shownClaudePage($0) != nil) } ?? true } }
+
+    private func act(_ a: [String: Any], _ feed: Feed? = nil, _ traced: Bool = false) throws -> (Output, Bool) {
         guard let steps = a["steps"] as? [[String: Any]], !steps.isEmpty else { throw Fail("steps must be a non-empty list") }
         stopLock.lock(); batchBreaks = a["since"] as? Int ?? breaks; stopLock.unlock()
         if steps.count > 40 { throw Fail("At most 40 steps per call.") }
@@ -232,6 +247,8 @@ final class Engine {
             t = try target(app)
             if t!.last == nil, let w = try? window(t!) { t!.last = t!.reader.read(w) }
         }
+        var trace = traced ? Trace() : nil, acted = 0, watched = t != nil
+        let front = traced ? frontPid : nil; questions = 0; claudeUsed = false
         feed?.halted = { [unowned self] in stopped || interrupted }
         for (i, s) in (feed.map { AnySequence($0) } ?? AnySequence(steps)).enumerated() {
             let kind = s["do"] as? String ?? "?"
@@ -242,14 +259,31 @@ final class Engine {
                 if Self.locked { throw Fail("the Mac was locked") }
                 if kind == "open" {
                     guard let n = s["app"] as? String else { throw Fail("open needs app") }
+                    let was = frontPid
                     try open(n); app = n; t = try target(app)
+                    if trace != nil { trace!.kind = kind; trace!.before = nil; trace!.start = nil; watched = false; acted += 1; trace!.opened = was != t!.pid }
                     spent += nowMs() - t0
                     log.append("\(i + 1) open ok \(Int(nowMs() - t0))ms"); stepped?(true)
                     continue
                 }
                 if t == nil { t = try target(app) }
                 activity("\(kind) in \(t!.name)")
+                if trace != nil, !Finish.idle.contains(kind) {
+                    // Before each step that may be the last one, if Claude has said that this is the last call; else before the first only.
+                    trace!.before = nil
+                    let mark = acted == 0 || (feed.map { $0.last && $0.newest } ?? (a["last"] as? Bool == true && !steps[(i + 1)...].contains { !Finish.idle.contains($0["do"] as? String ?? "") })), first = acted == 0 && watched, on = t!
+                    trace!.kind = kind; acted += 1
+                    if mark {
+                        let take = { [unowned self] (s: Snapshot?) in
+                            found = nil; trace!.before = s ?? fresh(on)
+                            if first { trace!.start = trace!.before; trace!.start?.dialogs += dialogs(on) }
+                        }
+                        if s["id"] == nil && s["text"] == nil { take(nil) } else { found = take }
+                    }
+                }
+                defer { found = nil }
                 let note = try step(kind, s, t!)
+                if trace != nil, !["", "selected", "keys", "mouse"].contains(note) { trace!.note = note }
                 spent += nowMs() - t0
                 log.append("\(i + 1) \(kind) ok\(note.isEmpty ? "" : " (\(note))") \(Int(nowMs() - t0))ms"); stepped?(true)
             } catch let f as Fail {
@@ -261,12 +295,18 @@ final class Engine {
         if failed == nil, let why = feed?.problem { failed = Fail(why); log.append("ENDED HERE: \(why). Later steps not run"); ending = "Stopped" }
         func out(_ s: String) -> (Output, Bool) { (Output(text: s, fail: failed, stepMs: spent), failed == nil) }
         guard let t else { return out(log.joined(separator: "\n")) }
-        t.watcher.settle(since: began)
+        let settled = t.watcher.settle(since: began)
         guard let w = try? window(t) else { return out(log.joined(separator: "\n") + "\n\(t.name) has no open window now.") }
         let s = t.reader.read(w)
         let d = t.last.map { Reader.diff($0, s) } ?? s.text
         t.last = s
         var o = out(log.joined(separator: "\n") + "\n" + d)
+        if var r = trace, failed == nil {
+            r.after = s; r.after.dialogs += dialogs(t); r.settled = settled; r.asked = questions > 0; r.claude = claudeUsed || tier(t) == .prompt
+            let now = frontPid
+            r.strayed = now != front && now != t.pid; r.opened = r.opened && now == t.pid
+            o.0.trace = r
+        }
         o.0.seen = Seen(pid: t.pid, name: t.name, bundle: t.bundle, window: w, snap: s)
         return o
     }
@@ -295,7 +335,7 @@ final class Engine {
         if let id = s["id"] as? Int {
             guard let e = t.reader.element(id), AX.string(e, kAXRoleAttribute) != nil else { throw Fail("element \(id) is gone; look again") }
             // Read the label now, from the app: the safety check must not trust an old one.
-            return (e, Self.liveLabel(e))
+            found?(nil); return (e, Self.liveLabel(e))
         }
         guard let want = (s["text"] as? String)?.lowercased(), !want.isEmpty else { throw Fail("needs id or text") }
         let role = (s["role"] as? String)?.lowercased()
@@ -310,7 +350,7 @@ final class Engine {
             let controls = hits.filter { $0.role != "AXStaticText" }
             if !controls.isEmpty { hits = controls }
             if hits.count > 1 { throw Fail("\"\(want)\" matches several: " + hits.prefix(8).map(\.line).joined(separator: " | ") + ". Use an id.") }
-            if let h = hits.first { return (h.el, Self.liveLabel(h.el)) }
+            if let h = hits.first { found?(snap); return (h.el, Self.liveLabel(h.el)) }
             usleep(25_000)
         } while nowMs() < end
         throw Fail("nothing labelled \"\(want)\" appeared")
@@ -434,6 +474,7 @@ final class Engine {
     private func ask(_ question: String, _ e: AXUIElement? = nil, sends: Bool = false, _ t: Target? = nil, lines: [String] = [], message whole: String? = nil) throws {
         about = (e.flatMap(AX.frame), sends ? t.map(message) ?? [] : lines, whole)
         cue?(Cue(kind: .ask, frame: about.frame))
+        questions += 1
         let ok = approve(question)
         about = (nil, [], nil)
         if interrupted { throw Fail("stopped by the user") }
@@ -500,6 +541,7 @@ final class Engine {
 
     /// Puts text in a message box without a single key press, so a line break cannot send it.
     private func write(_ v: String, add: Bool, _ w: ClaudeWindow, _ b: Int, _ t: Target) throws -> String {
+        claudeUsed = true
         guard let el = w.items[b].el else { throw Fail("the message box is gone") }
         let name = "\(t.pid) \(w.items[b].label)", new = v.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         if new.unicodeScalars.contains(where: ClaudeWindow.hidden) { throw Fail("the text has invisible characters, so nothing was written") }
@@ -565,6 +607,7 @@ final class Engine {
         Fail("\(why). On claude.ai Perch may only read, scroll, follow links, use the navigation, write in the message box, and send with the user's approval. It never answers a permission request, question or dialog there. Do not work around this; tell the user to click it themselves.", refused: true)
     }
     private func clickOnClaude(_ e: AXUIElement, _ label: String, _ page: AXUIElement, _ t: Target) throws -> String {
+        claudeUsed = true
         let w = ClaudeWindow(page, web: true)
         if let why = w.waiting { throw leaveIt("Not done: \(why)") }
         guard let i = w.find(e), let el = w.items[i].el else {

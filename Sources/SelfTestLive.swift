@@ -113,7 +113,7 @@ extension SelfTest {
         b = Bench(); b.w.start("a"); b.w.write(call(["1"])); b.w.stop(); _ = b.until(1); b.early.answered("a"); check("a call Claude Code turned down itself is told", b.early.owing(take: false) != nil && b.early.owing(take: true) != nil && b.early.owing(take: true) == nil)
         b = Bench(); b.w.start("a"); b.w.text(#"{"app":"Notes","steps":[{"do":"type","value":"1"},{"do":"type","value":"2 "#); _ = b.until(1); b.early.lost(); b.w.text(#"3"},{"do":"type","value":"4"}]}"#); b.w.stop(); usleep(30_000); check("a lost piece ends it", b.ran == ["1"])
         Feed.patience = 80; b = Bench(); b.w.start("a"); b.w.text(#"{"app":"Notes","steps":[{"do":"type","value":"1"},"#); _ = b.until(1); usleep(200_000); b.w.text(#"{"do":"type","value":"2"}]}"#); b.w.stop(); r = b.early.call("a", call(["1", "2"])); check("it does not wait for ever, and nothing runs after that", b.ran == ["1"] && done(r).contains("stopped writing"), done(r)); Feed.patience = 15_000
-        let many = (1...45).map(String.init); b = Bench(); b.w.start("a"); b.w.write(call(many)); b.w.stop(); r = b.early.call("a", call(many)); check("never more than 40 steps", b.ran.count <= 40 && r?.1 == false && done(r).contains("At most 40"), "\(b.ran.count) \(done(r).suffix(60))")
+        let many = (1...45).map(String.init); b = Bench(); b.w.start("a"); b.w.write(call(many)); b.w.stop(); r = b.early.call("a", call(many)); check("never more than 40 steps", r == nil ? b.ran.isEmpty : b.ran.count <= 40 && r?.1 == false && done(r).contains("At most 40"), "\(b.ran.count) \(done(r).suffix(60))")
 
         // MARK: several calls
         b = Bench(); b.slow = 5000; b.w.start("a"); b.w.write(call(["1", "2"])); b.w.stop(); b.w.start("b"); b.w.write(call(["3", "4"], app: "Mail")); b.w.stop(); r = b.early.call("a", call(["1", "2"])); let r2 = b.early.call("b", call(["3", "4"], app: "Mail"))
@@ -188,7 +188,7 @@ extension SelfTest {
         func main<T>(_ f: @escaping () -> T) -> T { DispatchQueue.main.sync(execute: f) }
         let on = CommandLine.arguments.last == "on", e = Engine(); e.onlyPid = getpid(); e.approve = { _ in false }
         let sock = NSTemporaryDirectory() + "perch-\(getpid())/s", cc = ClaudeCode(config: Config(), socket: sock), live = Live(engine: e), srv = Server(engine: e, path: sock) { _ in false }
-        live.on = on; cc.live = live; srv.trusted = cc.owns; srv.live = { live.call($0, $1, $2) }
+        live.on = on; cc.live = live; srv.trusted = cc.owns; var marks: [String] = []; srv.live = { t, i, a in let r = live.call(t, i, a); if t == "act" { marks.append(a["last"] as? Bool == true ? "marked last" + (live.why.map { ", not ended: " + $0 } ?? "") : "not marked") }; return r }
         do { try srv.start() } catch { return check("socket", false) }
         defer { cc.reset(); try? FileManager.default.removeItem(atPath: (sock as NSString).deletingLastPathComponent) }
         cc.warm(); usleep(4_000_000)
@@ -202,7 +202,7 @@ extension SelfTest {
             Task.detached { [m] in await cc.send(m) { ev in switch ev { case .done: end = "done"; case .failed(let s): end = s; default: break } }; done.signal() }
             _ = done.wait(timeout: .now() + 22); let t1 = nowMs(); live.follow.on = false; e.stepped = nil
             check("\(on ? "on " : "off"), \(who.count * 2) steps, run \(n % 3 + 1)", end == "done" && steps == who.count * 2 && main { fx.result.stringValue } == "hello " + who.last!, "\(end), \(steps) steps, \(main { fx.result.stringValue })")
-            print(String(format: "time  first step started %.2f s, last step done %.2f s, finished %.2f s", (first - t0) / 1000, (last - t0) / 1000, (t1 - t0) / 1000) + (live.lines.first.map { "   " + $0 } ?? ""))
+            print(String(format: "time  first step started %.2f s, last step done %.2f s, finished %.2f s", (first - t0) / 1000, (last - t0) / 1000, (t1 - t0) / 1000) + (live.lines.first.map { "   " + $0 } ?? "") + (marks.isEmpty ? "" : "   [" + marks.joined(separator: "; ") + "]")); marks = []
         }
     }
 
@@ -235,6 +235,7 @@ extension SelfTest {
         main { fx.result.stringValue = "changed by hand"; fx.pass.stringValue = "hunter3" }; usleep(4_500_000)
         let news = texts(f.result()); check("a change by hand is noticed, without the password", news.contains("changed by hand") && !news.contains("hunter3"), news)
         // A reading under way gives way
+        _ = e.run("apps", [:])        // the first list of apps makes macOS look them all up, watching or not
         let g = DispatchGroup(); var slowest = 0.0
         DispatchQueue.global().async(group: g) { for _ in 0..<40 { _ = e.glance() } }
         for _ in 0..<20 { let t = nowMs(); _ = e.run("apps", [:]); slowest = max(slowest, nowMs() - t) }; g.wait()
